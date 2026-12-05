@@ -2,6 +2,7 @@
 
 > **Source:** Combined from UX Research Document, Business Rules & Permissions Doc, Architecture decisions, and team decisions made in project discussions.
 > **Last updated:** December 2026
+> **Version:** 2.0 — Municipal Operator Removed — Citizen Reviews AI Report
 
 ---
 
@@ -26,10 +27,13 @@ CityPulse AI is an urban issue reporting and management platform connecting:
 
 | Interface | Primary User | Purpose |
 |---|---|---|
-| Citizen Mobile App | Citizen / Reporter | Submit reports, track progress |
-| Municipality Dashboard | Operator / Supervisor | Review, classify, assign reports |
+| Citizen Web App | Citizen / Reporter | Submit reports, track progress via reference number |
+| Supervisor Dashboard | Supervisor | Assign tasks, verify resolutions, handle AI failures |
 | Field Worker Interface | Field Worker | View assigned jobs, submit evidence |
 | Admin Interface | Administrator | Manage users, roles, categories |
+
+> **🔴 Removed:** Municipal Operator role — no dedicated human reviewer per report.
+> The AI generates the report; the citizen reviews, edits, and confirms it.
 
 ### High-Level Architecture
 
@@ -41,7 +45,7 @@ Angular Frontend (Citizen App + Dashboard)
          │
          ▼
 Python AI Service (FastAPI)       ──── Advisory only, no DB access
-         │
+         │                             NLP (Arabic text) + CV (Images)
          ▼
 PostgreSQL Database + PostGIS extension
 ```
@@ -57,121 +61,148 @@ PostgreSQL Database + PostGIS extension
 | Branch | Stack | Owns |
 |---|---|---|
 | **Backend** | C#, ASP.NET Core, EF Core, PostgreSQL | API endpoints, Auth, Business rules, DB, Job orchestration |
-| **AI / ML** | Python, FastAPI, AraBERT / CAMeL-BERT | NLP classification, similarity scoring, priority suggestions |
-| **Computer Vision** | Python | Image analysis of uploaded report photos |
-| **Frontend** | Angular, Leaflet.js, ngx-leaflet | Citizen app UI, Operator dashboard, Field worker interface |
+| **AI / ML** | Python, FastAPI, AraBERT / CAMeL-BERT | NLP classification, similarity scoring, report generation |
+| **Computer Vision** | Python, FastAPI | Image analysis — runs on every report (photos are mandatory) |
+| **Frontend** | Angular, Leaflet.js, ngx-leaflet | Citizen app UI, Supervisor dashboard, Field worker interface |
 
 ---
 
 ## 3. Frontend (Angular) Workflows
 
-### 3.1 Citizen — Report Submission Flow
+### 3.1 Citizen — Report Submission Flow (Updated)
 
 ```
-[Open App]
+[Open App — no login required]
      │
      ▼
 [Home Screen — "Report an Issue" button]
      │
      ▼
-[Media Step]
-├── Upload photo(s)   (optional per product decision)
-└── Skip
-     │
-     ▼
-[Description Step]
+[Step 1: Media + Description]
+├── Upload photo(s)   ← MANDATORY — submit disabled without photo
 └── Write Arabic description (required, non-empty)
      │
      ▼
-[Category Step]
-├── Select: Garbage / Potholes / Broken Signals / Standing Water
-└── Select: "Not Sure" / Other
-     │
-     ▼
-[Location Step — Leaflet.js + OpenStreetMap]
+[Step 2: Location]
 ├── Auto-detect via browser GPS (navigator.geolocation)
-├── Show pin on map — citizen can DRAG to correct
+├── Show pin on Leaflet map — citizen can DRAG to correct
+├── Write location description (required text)
 └── Citizen confirms location
      │
      ▼
-[Review Screen]
-└── Show summary: description, category, location, photo(s)
+[Loading Screen]
+└── "AI is analyzing your report..."
+    Frontend polls: GET /api/reports/{draftId}/analysis-status
      │
      ▼
-[Submit]
+[Step 3: Review AI-Generated Report]  ← NEW STEP
+├── Citizen sees full generated report:
+│   ├── Category        [editable dropdown]
+│   ├── Priority        [editable dropdown]
+│   ├── Authority       [editable text]
+│   └── Summary         [editable textarea]
+├── Every field shows: "AI Suggestion" badge + confidence %
+└── Citizen can edit any field before confirming
+     │
+     ▼
+[Step 3b — if Duplicate detected (score 0.75–0.85)]
+├── "We found a similar report nearby."
+│   "Is this the same issue?"
+├── [Yes, same issue]  → linked to existing report
+└── [No, different]   → continues as new report
+     │
+     ▼
+[Step 4: Confirm & Submit]
      │
      ▼
 [Success Screen]
-└── Show stable Report Reference ID
-     │
-     ▼
-[My Reports — Track status]
+├── Show Reference Number: CPX-2026-XXXXXX
+├── "Save this number to track your report"
+└── [Track My Report] button
 ```
 
-**Leaflet.js Implementation Notes:**
+**Key Rules:**
+- No login required at any step.
+- Photo is mandatory — form cannot be submitted without it.
+- Citizen never selects category manually at the start — AI classifies first.
+- All AI suggestions are labeled clearly and are editable.
+
+**Leaflet.js Implementation:**
 - Library: `leaflet` + `ngx-leaflet` (free, open source)
 - Tiles: OpenStreetMap (completely free, no API key)
-- GPS: Browser native `navigator.geolocation` (free, no API key needed)
-- Google Maps API is NOT required
+- GPS: Browser native `navigator.geolocation` (free)
+- Google Maps API is NOT used
 
 ---
 
 ### 3.2 Citizen — Report Tracking Flow
 
 ```
-[My Reports screen]
+[Enter Reference Number on /track page]  ← No login needed
      │
      ▼
-[List of own submitted reports with current status badge]
-     │
-     ▼
-[Report Details screen]
-├── Original description (read-only)
-├── Location on mini-map
+[Report Status Page]
+├── Current status badge
 ├── Status Timeline:
-│   Submitted → Under Review → Assigned → In Progress → Resolved
-└── Status-change notes (citizen-visible only, not internal)
+│   Draft → Submitted → Under Review → Assigned → In Progress → Resolved
+├── Citizen-visible notes only (no internal notes shown)
+└── In-app notification if status changed
+```
+
+For registered citizens:
+```
+[My Reports screen — login required]
+└── List of all submitted reports with status badges
 ```
 
 ---
 
-### 3.3 Municipal Operator — Dashboard Review Flow
+### 3.3 Supervisor — Dashboard Flow (Updated — No Operator)
 
 ```
-[Sign In → Dashboard]
+[Sign In → Supervisor Dashboard]
      │
      ▼
 [Overview KPIs]
 ├── Open reports count
 ├── Reports by category chart
 ├── Overdue reports alert
+├── ⚠ "Needs Manual Review" count  ← AI failed cases
 └── Map view of active reports
      │
      ▼
-[Report Queue — with filters: category, status, area, date]
+[Report Queue — filters: category, status, date]
+     │
+     ├── Normal reports: AI analysis completed, citizen confirmed
+     └── ⚠ Failed AI reports: manual classification needed
      │
      ▼
 [Open Report Detail]
      │
-     ├── [Section A: Citizen Submission]
-     │   ├── Original Arabic description (read-only, never modified)
-     │   ├── Uploaded media
-     │   └── Confirmed location on map
+     ├── [Section A: Citizen Submission — read only]
+     │   ├── Original Arabic description
+     │   ├── Uploaded photo(s)
+     │   └── Location on map
      │
-     ├── [Section B: AI Suggestions — clearly labeled "AI Suggestion"]
-     │   ├── Suggested Category + Confidence %
-     │   ├── Suggested Priority + Reason
-     │   └── [Override button → Operator sets confirmed values]
+     ├── [Section B: AI Analysis Results]
+     │   ├── NLP suggested category + confidence %
+     │   ├── CV suggested category + confidence %
+     │   ├── Final suggested category (after fusion)
+     │   └── Suggested priority + authority
      │
-     ├── [Section C: Duplicate Candidates]
-     │   ├── List of similar open reports within radius
-     │   ├── Each shows: distance, similarity %, category match
-     │   └── [Confirm Duplicate] or [Reject — not duplicate]
+     ├── [Section C: Citizen-Confirmed Values]
+     │   ├── Category confirmed by citizen
+     │   ├── citizen_edited flag (did citizen change AI suggestion?)
+     │   └── Summary confirmed by citizen
      │
      └── [Section D: Assignment]
-         ├── Assign to: Field Worker / Team dropdown
+         ├── Assign to: Field Worker dropdown
          └── [Confirm Assignment]
 ```
+
+> **Note:** Supervisor does NOT review/override AI suggestions for normal reports.
+> Citizen already reviewed and confirmed. Supervisor's role is assignment and verification.
+> Supervisor ONLY manually classifies reports where AI analysis FAILED.
 
 ---
 
@@ -185,8 +216,9 @@ PostgreSQL Database + PostGIS extension
      │
      ▼
 [Task Detail]
-├── Issue description
-├── Category
+├── Citizen-confirmed description
+├── Citizen-confirmed category
+├── Citizen-confirmed summary
 ├── Original citizen photos
 ├── Location on Leaflet map
 └── Current status badge
@@ -201,107 +233,168 @@ PostgreSQL Database + PostGIS extension
 └── [Submit for Verification]
      │
      ▼
-[Operator/Supervisor verifies → Status: Resolved]
+[Supervisor verifies → Status: Resolved]
 ```
 
 ---
 
 ## 4. Backend (.NET) Workflows
 
-### 4.1 Report Submission Endpoint
+### 4.1 Report Draft Submission Endpoint
 
 ```
-POST /api/reports
+POST /api/reports/draft
          │
          ▼
 [Validation Layer]
 ├── Description: not empty after trim
+├── Location description: not empty
 ├── Coordinates: valid lat/lng, SRID 4326
-├── File validation: check actual content-type, not just extension
-└── File size within limit
+├── File: MIME type check (not just extension), max 10MB
+├── File: REQUIRED — reject if missing
+└── No auth required (anonymous allowed)
          │
          ▼
-[Persist Report to DB]
-├── Save: description (original, never modified), location, category,
-│         media references, citizenId, timestamp
-└── Return: stable Report ID
+[Persist Draft Report to DB]
+├── status = Draft
+├── citizenId = NULL if anonymous
+├── Save: description, locationDescription, location (PostGIS),
+│         latitude, longitude, mediaPath
+└── Return: draftReportId
          │
          ▼
-[Enqueue Background Job]
-└── AI Analysis Job (database-backed, idempotent)
+[Enqueue AIAnalysisJob immediately]
          │
          ▼
-[Return 201 Created + Report ID to Frontend]
+[Return HTTP 202 Accepted + { draftReportId }]
 ```
 
 > **Rule:** Report is PERSISTED before AI processing begins.
-> AI failure does NOT invalidate or delete the report.
+> AI failure does NOT invalidate or delete the draft.
 
 ---
 
-### 4.2 AI Analysis Orchestration (Backend Side)
+### 4.2 Citizen Confirmation Endpoint
 
 ```
-[Background Job picks up report]
+POST /api/reports/{draftId}/confirm
          │
          ▼
-[Fetch nearby open reports from DB]
-├── PostGIS query: ST_DWithin(location, newLocation, 100m)
-├── Filter: same category, status NOT IN (Resolved, Rejected)
-└── Select: Id, Description
+[Citizen submits reviewed + (optionally edited) report]
+Body: {
+  confirmedCategory,
+  confirmedPriority,
+  confirmedAuthority,
+  confirmedSummary,
+  citizenEdited: true/false
+}
          │
          ▼
-[Call Python AI Service]
-├── Send: { new_description, new_location, candidate_reports[] }
-└── Receive: { category, confidence, priority, similar_reports[{id, score}] }
+[Save confirmed values to Report]
+├── confirmed_category  ← citizen's final choice
+├── confirmed_priority
+├── confirmed_authority
+├── citizen_edited      ← true if citizen changed any AI field
+└── status: Draft → Submitted → Under Review (automatic)
          │
          ▼
-[Validate AI Response]
-├── If response invalid or service unreachable:
-│   └── Mark job as: AI_FAILED, keep report available for manual review
-└── If valid:
-     │
-     ▼
-[Save AI Analysis Record — SEPARATE from original report]
-├── ai_category, ai_confidence, ai_priority
-├── model_name, model_version
-├── duplicate_candidates [{ report_id, similarity_score }]
-├── processing_status: COMPLETED / FAILED / PENDING
-└── processed_at timestamp
+[Generate Reference Number]
+└── Format: CPX-{YYYY}-{XXXXXX}  e.g. CPX-2026-004821
          │
          ▼
-[Notify Operator dashboard — new report ready for review]
-```
-
----
-
-### 4.3 Duplicate Detection Endpoint (Backend Logic)
-
-```
-[Operator opens report with AI analysis]
+[Enqueue DuplicateCheckJob]
          │
          ▼
-[Backend returns duplicate_candidates from AI analysis record]
-Each candidate includes:
-├── report_id
-├── distance_meters (from PostGIS)
-├── similarity_score (from Python NLP)
-├── candidate category
-└── candidate status
-         │
-         ▼
-[Operator decision via API: POST /api/reports/{id}/duplicates/{candidateId}]
-├── body: { action: "confirm" }  → link reports as duplicates
-└── body: { action: "reject" }  → mark as not duplicate
-         │
-         ▼
-[NO automatic merge or delete in MVP]
-[StatusHistory record created for the action]
+[Return HTTP 201 Created + { referenceNumber }]
 ```
 
 ---
 
-### 4.4 Status Transition Enforcement
+### 4.3 AI Analysis Orchestration (Backend Side)
+
+```
+[AIAnalysisJob picks up draft report]
+         │
+         ▼
+[Call NLP Service — POST /api/classify]        [Call CV Service — POST /api/classify-image]
+{ description: "Arabic text" }                  { image_url: "path/to/photo.jpg" }
+         │                                                │
+         └──────────────── (parallel) ───────────────────┘
+                                  │
+                                  ▼
+                    [Fusion Rule in .NET Backend]
+                    ├── Both agree    → use agreed category
+                    ├── Disagree      → use higher confidence result
+                    └── One fails     → use the other, log failure
+                                  │
+                                  ▼
+              [Call Report Generation — POST /api/generate-report]
+              { category, confidence, description, location_description }
+                                  │
+                                  ▼
+              [Save AIAnalysis Record — SEPARATE from original report]
+              ├── nlp_category, nlp_confidence
+              ├── cv_category, cv_confidence
+              ├── final_suggested_category
+              ├── suggested_priority, suggested_authority
+              ├── generated_summary
+              ├── processing_status: COMPLETED / FAILED / PENDING
+              ├── model_name, model_version
+              └── processed_at timestamp
+                                  │
+                                  ▼
+              [Notify Frontend: AI analysis ready — citizen can review]
+```
+
+---
+
+### 4.4 Duplicate Detection Job
+
+```
+[DuplicateCheckJob — runs after citizen confirms]
+         │
+         ▼
+[PostGIS Query — find open reports within 100m of same category]
+SELECT * FROM Reports
+WHERE ST_DWithin(location::geography, @newLocation::geography, 100)
+AND confirmed_category = @confirmedCategory
+AND status NOT IN ('Resolved', 'Rejected')
+         │
+         ▼
+[Send to Python AI — POST /api/similarity]
+{ new_text: "...", candidates: [{ id, description }, ...] }
+         │
+         ▼
+[Receive similarity scores]
+         │
+         ├── Score > 0.85
+         │        ▼
+         │   AUTO-LINK as Duplicate
+         │   ├── Create DuplicateLinks record
+         │   │   { source_id, target_id, score, method: "auto" }
+         │   └── Notify citizen: "Your report was linked to an existing report"
+         │
+         ├── Score 0.75 – 0.85
+         │        ▼
+         │   FLAG for Citizen Confirmation
+         │   └── Frontend shows: "We found a similar report nearby.
+         │        Is this the same issue? [Yes] [No]"
+         │        │
+         │   [Yes] → DuplicateLinks { method: "citizen_confirmed" }
+         │   [No]  → Report remains independent
+         │
+         └── Score < 0.75
+                  ▼
+             Independent report — no action
+         │
+         ▼
+[NO automatic delete — only linking]
+[StatusHistory record created for duplicate actions]
+```
+
+---
+
+### 4.5 Status Transition Enforcement
 
 ```
 [PUT /api/reports/{id}/status]
@@ -310,45 +403,74 @@ Each candidate includes:
 [Authorization check: does this role allow this transition?]
          │
          ▼
-[Allowed transitions table enforced in backend:]
+[Allowed transitions enforced in backend:]
 
-Submitted      → Under Review     (Operator)
-Submitted      → Rejected         (Operator, requires reason)
-Under Review   → Needs More Info  (Operator)
-Needs More Info→ Under Review     (Citizen response / Operator)
-Under Review   → Assigned         (Operator, must specify worker)
-Assigned       → In Progress      (Field Worker)
-In Progress    → Resolved         (Field Worker submits, Operator verifies)
-Resolved       → Reopened         (Operator/Supervisor, requires reason)
+Draft          → Submitted     (System — after citizen confirms)
+Submitted      → Under Review  (System — automatic)
+Under Review   → Assigned      (Supervisor — must specify worker)
+Under Review   → Rejected      (Supervisor — reason REQUIRED)
+Assigned       → In Progress   (Field Worker)
+In Progress    → Resolved      (Supervisor — after verifying evidence)
+Resolved       → Reopened      (Supervisor — reason REQUIRED)
+Reopened       → Under Review  (System — automatic)
          │
          ▼
 [Create StatusHistory record]
 ├── old_status
 ├── new_status
-├── actor_id
+├── actor_id  (NULL = system)
 ├── timestamp
-└── optional note/reason
+└── note / reason (mandatory for Rejected and Reopened)
 ```
 
 ---
 
-### 4.5 Authentication & Authorization
+### 4.6 AI Failure Handling
 
 ```
-[ASP.NET Core Identity]
+[Python service unreachable or returns error or confidence < 0.50]
          │
          ▼
-[JWT Token issued on login]
+[.NET backend catches exception / low confidence]
          │
          ▼
-[Every request: validate token + check role/claims]
+[AIAnalysis record saved with ProcessingStatus = FAILED]
+├── attempt_count++
+├── last_error stored
+└── failed_at timestamp
          │
          ▼
-[Resource-level scope enforcement]
-├── Citizen: can only access OWN reports
-├── Field Worker: can only access ASSIGNED jobs
-├── Operator: authorized scope (service area)
-└── Supervisor: team/area scope
+[Report remains in Draft — citizen cannot review yet]
+         │
+         ▼
+[Retry job enqueued — max 3 attempts, exponential backoff]
+         │
+         ▼
+[After 3 failures → Report flagged as "Needs Manual Review"]
+└── Supervisor dashboard shows: "AI analysis unavailable"
+    Supervisor manually classifies and assigns
+```
+
+---
+
+### 4.7 Authentication & Authorization
+
+```
+[ASP.NET Core Identity + JWT]
+         │
+         ▼
+[Anonymous endpoints — no token needed]
+├── POST /api/reports/draft
+├── POST /api/reports/{id}/confirm
+├── POST /api/reports/{id}/duplicate-response
+└── GET  /api/reports/track/{referenceNumber}
+         │
+         ▼
+[Authenticated endpoints — JWT required]
+├── Citizen:     own reports only
+├── FieldWorker: assigned tasks only
+├── Supervisor:  all reports + assignment + verification
+└── Admin:       users, roles, categories
 ```
 
 ---
@@ -359,16 +481,18 @@ Resolved       → Reopened         (Operator/Supervisor, requires reason)
 
 ```
 ✅ What AI Service DOES:
-├── Receives data FROM .NET backend via HTTP
-├── Runs NLP classification on Arabic text
+├── Receives data FROM .NET backend via HTTP POST
+├── Runs NLP classification on Arabic text (ML team)
+├── Runs image classification (CV team — runs on EVERY report)
 ├── Computes text similarity (cosine similarity via embeddings)
 ├── Suggests category + confidence score
-├── Suggests priority (rule-based initially)
+├── Suggests priority + responsible authority
+├── Generates structured report summary
 └── Returns structured JSON to .NET
 
 ❌ What AI Service does NOT do:
 ├── Connect to PostgreSQL database
-├── Make final business decisions
+├── Make final decisions
 ├── Modify or delete reports
 └── Communicate with Angular frontend directly
 ```
@@ -388,7 +512,7 @@ Input: { description: "Arabic text" }
 └── Tokenize
          │
          ▼
-[AraBERT / CAMeL-BERT embedding]
+[CAMeL-BERT / AraBERT embedding]
          │
          ▼
 [Classification head]
@@ -399,15 +523,62 @@ Input: { description: "Arabic text" }
 └── Other / Unclear
          │
          ▼
-[Return: { category, confidence_score }]
+[Return: { category, confidence, model_name, model_version }]
          │
          ▼
-[If confidence < threshold → flag for human review]
+[If confidence < 0.50 → .NET flags for Supervisor manual review]
 ```
 
 ---
 
-### 5.3 Similarity Scoring Flow (Duplicate Detection)
+### 5.3 Image Classification Flow (CV) — Runs on Every Report
+
+```
+[POST /api/classify-image from .NET backend]
+Input: { image_url: "path/to/photo.jpg" }
+         │
+         ▼
+[Image preprocessing]
+├── Resize / normalize
+└── Prepare tensor
+         │
+         ▼
+[CV Model inference]
+         │
+         ▼
+[Return: { category, confidence, model_name, model_version }]
+```
+
+> Photos are MANDATORY (BR-13), so CV runs on every single report.
+
+---
+
+### 5.4 Report Generation Flow
+
+```
+[POST /api/generate-report from .NET backend]
+Input: {
+  category: "pothole",
+  confidence: 0.91,
+  description: "Arabic text",
+  location_description: "near the school"
+}
+         │
+         ▼
+[Generate structured output]
+├── suggested_priority: "high" / "medium" / "low"
+├── suggested_authority: "Roads & Infrastructure Dept."
+└── generated_summary: "Road damage detected near described area..."
+         │
+         ▼
+[Return structured JSON to .NET]
+[.NET saves it in AIAnalysis record]
+[Frontend shows it to citizen for review]
+```
+
+---
+
+### 5.5 Similarity Scoring Flow (Duplicate Detection)
 
 ```
 [POST /api/similarity from .NET backend]
@@ -429,72 +600,69 @@ Input: {
 [Return: [ { id, score }, ... ] sorted descending]
          │
          ▼
-[.NET backend filters: score > 0.75 → show to operator as candidates]
+[.NET backend applies thresholds:]
+├── score > 0.85  → auto-link
+├── 0.75–0.85     → ask citizen
+└── < 0.75        → independent
 ```
 
 **Model recommendation:** `CAMeL-Lab/bert-base-arabic-camelbert-mix`
-or `sentence-transformers` with an Arabic-compatible model.
 
 ---
 
-### 5.4 AI Failure Handling
+### 5.6 Confidence Thresholds Summary
 
-```
-[Python service unreachable or returns error]
-         │
-         ▼
-[.NET backend catches exception]
-         │
-         ▼
-[AI Analysis Record saved with status: FAILED]
-├── Track: attempt_count, last_error, failed_at
-└── Report remains fully available for MANUAL review
-         │
-         ▼
-[Operator dashboard shows: "AI analysis unavailable — manual review required"]
-         │
-         ▼
-[Retry job is enqueued — idempotent, no duplicate side effects]
-```
+| Confidence Level | Behavior |
+|---|---|
+| `>= 0.75` | Show suggestion normally to citizen |
+| `0.50 – 0.75` | Show suggestion with low-confidence warning |
+| `< 0.50` | Flag for Supervisor manual review — not shown to citizen |
 
 ---
 
 ## 6. Cross-Team: Duplicate Detection Flow
 
-This is the full end-to-end flow across all three layers:
+Full end-to-end flow across all three layers:
 
 ```
-[Citizen submits report]
+[Citizen submits and confirms report]
          │
          ▼
-[.NET: Save report to DB]
+[.NET: Save confirmed report to DB]
          │
          ▼
-[.NET: PostGIS query — find open reports within 100m of same category]
+[.NET: PostGIS query — find open reports within 100m, same confirmed_category]
          │
          ▼
-[.NET: Send to Python] → { new_text, candidates[] }
+[.NET: Send to Python /api/similarity]
+→ { new_text, candidates: [{id, description}] }
          │
          ▼
-[Python: Compute similarity scores] → { id, score }[]
+[Python: Compute similarity scores]
+→ [{ id, score }]
          │
          ▼
-[.NET: Filter scores > 0.75, save as AI analysis duplicate_candidates]
+[.NET: Apply threshold rules]
+         │
+         ├── score > 0.85
+         │        ▼
+         │   Auto-link (no human needed)
+         │   DuplicateLinks { method: "auto" }
+         │   Citizen notified via in-app notification
+         │
+         ├── score 0.75–0.85
+         │        ▼
+         │   Frontend asks citizen:
+         │   "Similar report found nearby — same issue?"
+         │   [Yes] → DuplicateLinks { method: "citizen_confirmed" }
+         │   [No]  → Independent report
+         │
+         └── score < 0.75
+                  ▼
+             No action — report is independent
          │
          ▼
-[Operator opens report on dashboard]
-         │
-         ▼
-[Angular: Shows duplicate candidates panel]
-└── Each candidate: distance, similarity %, map pin
-         │
-         ▼
-[Operator decision]
-├── [Confirm Duplicate] → .NET links reports, creates StatusHistory
-└── [Reject] → .NET marks rejected, creates StatusHistory
-         │
-         ▼
-[NO automatic merge or delete — human always decides]
+[NO automatic delete — reports only linked, never removed]
 ```
 
 ---
@@ -503,43 +671,53 @@ This is the full end-to-end flow across all three layers:
 
 ```
                     ┌─────────────┐
-                    │  SUBMITTED  │ ← Citizen submits
+                    │    DRAFT    │ ← Citizen submits photo + description
                     └──────┬──────┘
-                           │ Operator
-              ┌────────────┼────────────┐
-              ▼            ▼            ▼
-        ┌──────────┐ ┌──────────┐ ┌──────────┐
-        │ REJECTED │ │NEEDS MORE│ │  UNDER   │
-        │(+reason) │ │   INFO   │ │  REVIEW  │
-        └──────────┘ └────┬─────┘ └────┬─────┘
-                          │Citizen/Op   │ Operator
-                          └────────────►│
-                                        ▼
-                                  ┌──────────┐
-                                  │ ASSIGNED │ ← Worker assigned
-                                  └────┬─────┘
-                                       │ Field Worker
-                                       ▼
-                                  ┌──────────┐
-                                  │IN PROGRESS│
-                                  └────┬──────┘
-                                       │ Worker submits evidence
-                                       │ + Operator verifies
-                                       ▼
-                                  ┌──────────┐
-                                  │ RESOLVED │
-                                  └────┬─────┘
-                                       │ Operator/Supervisor
-                                       ▼
-                                  ┌──────────┐
-                                  │ REOPENED │ ← (+ reason required)
-                                  └──────────┘
+                           │ AI analysis completes
+                           ▼
+                    ┌─────────────┐
+                    │  [AI REVIEW]│ ← Citizen reviews + edits AI report
+                    │  SCREEN     │
+                    └──────┬──────┘
+                           │ Citizen confirms
+                           ▼
+                    ┌─────────────┐
+                    │  SUBMITTED  │
+                    └──────┬──────┘
+                           │ Automatic
+                           ▼
+                    ┌─────────────┐
+                    │UNDER REVIEW │ ← Supervisor assigns worker
+                    └──────┬──────┘
+              ┌────────────┤
+              ▼            ▼
+        ┌──────────┐  ┌──────────┐
+        │ REJECTED │  │ ASSIGNED │ ← Worker assigned
+        │(+reason) │  └────┬─────┘
+        └──────────┘       │ Field Worker starts
+                           ▼
+                    ┌─────────────┐
+                    │ IN PROGRESS │
+                    └──────┬──────┘
+                           │ Worker submits evidence
+                           │ Supervisor verifies
+                           ▼
+                    ┌─────────────┐
+                    │  RESOLVED   │
+                    └──────┬──────┘
+                           │ Supervisor reopens (+ reason)
+                           ▼
+                    ┌─────────────┐
+                    │  REOPENED   │ → Under Review (automatic)
+                    └─────────────┘
 ```
 
-**Rules:**
-- Every transition creates a `StatusHistory` record (actor, timestamp, reason)
-- Arbitrary status skips are not allowed
-- Rejection and Reopening always require a written reason
+**Transition Rules:**
+- Every transition creates a `StatusHistory` record (actor, timestamp, reason).
+- `Draft → Submitted → Under Review` are all automatic (system-triggered).
+- `Rejected` and `Reopened` require a written reason — enforced in backend.
+- Assignment cancels automatically when status returns to Under Review.
+- No status skipping allowed.
 
 ---
 
@@ -549,31 +727,35 @@ This is the full end-to-end flow across all three layers:
 | Decision | Choice | Reason |
 |---|---|---|
 | Database | **PostgreSQL** | PostGIS support for geospatial queries |
-| ORM | **EF Core + Npgsql** | Ahmed's existing EF Core knowledge transfers |
+| Approach | **Code First + EF Core Migrations** | Familiar from SQL Server experience |
+| ORM | **EF Core + Npgsql** | Transfers existing EF Core knowledge |
 | Spatial extension | **PostGIS + NetTopologySuite** | Enables distance-based duplicate search |
-| Coordinate system | **SRID 4326** (WGS84 lat/lng) | Standard for GPS/map data |
+| Coordinate system | **SRID 4326** (WGS84) | Standard for GPS/map data |
+| Location storage | **PostGIS Point + lat/lng + text description** | Text for humans, coords for queries |
 
 ### Maps & Location
 | Decision | Choice | Reason |
 |---|---|---|
 | Map library | **Leaflet.js + ngx-leaflet** | Free, open-source, 42k+ GitHub stars |
 | Map tiles | **OpenStreetMap** | 100% free, no API key |
-| GPS | **browser navigator.geolocation** | Built-in, free, no API needed |
+| GPS | **browser navigator.geolocation** | Built-in, free |
 | Google Maps API | ❌ NOT used | Paid, unnecessary for MVP |
 
 ### AI / NLP
 | Decision | Choice | Reason |
 |---|---|---|
-| Language for reports | **Arabic** | Realistic for Egyptian users, stronger project |
-| NLP model | **AraBERT / CAMeL-BERT** | Purpose-built for Arabic NLP |
-| AI role | **Advisory only** | Humans make all final decisions |
+| Language for reports | **Arabic** | Realistic for Egyptian users |
+| NLP model | **CAMeL-BERT / AraBERT** | Purpose-built for Arabic NLP |
+| AI role | **Advisory — citizen confirms** | Citizen is final reviewer, not Operator |
 | AI DB access | **None** | .NET is sole DB gateway |
-| Duplicate merge | **Manual only (MVP)** | Safety, operator stays in control |
+| Duplicate merge | **Automated threshold (0.85) + citizen confirm (0.75–0.85)** | No Operator in system |
+| Photo requirement | **Mandatory** | Required for CV analysis |
+| Anonymous reports | **Supported** | CitizenId = NULL, tracked by reference number |
 
 ### Dataset Strategy
 | Source | Use |
 |---|---|
-| Team-generated Arabic reports (~300) | Gold standard training data, 10 members × 30 reports |
+| Team-generated Arabic reports (~300) | Gold standard — 10 members × 30 reports |
 | 311 NYC / Chicago Open Data | Category/priority structure reference |
 | GPT/Claude-generated Arabic samples | Data augmentation |
 | SemEval / HARD Arabic datasets | NLP classification baseline |
@@ -582,22 +764,24 @@ This is the full end-to-end flow across all three layers:
 
 ## 9. Role & Permission Matrix
 
-| Action | Citizen | Operator | Field Worker | Supervisor | Admin |
-|---|:---:|:---:|:---:|:---:|:---:|
-| Submit report | ✅ | Optional | ❌ | Optional | Optional |
-| View own reports | ✅ | If reporter | If reporter | If reporter | If reporter |
-| View report queue | ❌ | ✅ (scope) | Assigned only | ✅ (team scope) | Support only |
-| Review AI suggestions | ❌ | ✅ | ❌ | Optional | ❌ |
-| Edit category/priority | ❌ | ✅ | ❌ | Optional | ❌ |
-| Confirm/reject duplicate | ❌ | ✅ | ❌ | Optional | ❌ |
-| Assign report | ❌ | ✅ | ❌ | ✅ | Config only |
-| Update work progress | ❌ | ❌ | ✅ (assigned) | Oversight | ❌ |
-| Mark resolved | ❌ | ✅ (verify) | Submit only | ✅ | ❌ |
-| View analytics | Personal only | Scope | Own workload | Team/area | System-wide |
-| Manage users/roles | ❌ | ❌ | ❌ | ❌ | ✅ |
+| Action | Citizen | Field Worker | Supervisor | Admin |
+|---|:---:|:---:|:---:|:---:|
+| Submit report (no login) | ✅ | ❌ | ❌ | ❌ |
+| Review & edit AI-generated report | ✅ | ❌ | ❌ | ❌ |
+| Confirm duplicate question | ✅ | ❌ | ❌ | ❌ |
+| Track report by reference number | ✅ | ❌ | ❌ | ❌ |
+| View own reports (login) | ✅ | ✅ (if submitted) | ✅ | ✅ |
+| View all report queue | ❌ | Assigned only | ✅ | Support only |
+| Manually classify failed AI reports | ❌ | ❌ | ✅ | ❌ |
+| Assign report to field worker | ❌ | ❌ | ✅ | Config only |
+| Update work progress | ❌ | ✅ (assigned only) | Oversight | ❌ |
+| Verify & mark resolved | ❌ | Submit only | ✅ | ❌ |
+| Reopen report (+reason) | ❌ | ❌ | ✅ | ❌ |
+| View analytics dashboard | Personal only | Own workload | ✅ | ✅ system-wide |
+| Manage users/roles | ❌ | ❌ | ❌ | ✅ |
+| Manage categories | ❌ | ❌ | ❌ | ✅ |
 
-> **MVP Note:** Operator and Supervisor CAN be combined into one role for MVP.
-> Keep authorization flexible so they can be separated later.
+> **🔴 Removed:** Municipal Operator — no longer exists in the system.
 
 ---
 
@@ -605,24 +789,31 @@ This is the full end-to-end flow across all three layers:
 
 | Feature | Team | Priority |
 |---|---|---|
-| Authentication + role-based access | Backend | ✅ MVP |
-| Submit Arabic report with location | Backend + Frontend | ✅ MVP |
-| Photo upload | Backend + Frontend | ✅ MVP |
+| Anonymous report submission | Backend + Frontend | ✅ MVP |
+| Photo upload (mandatory) | Backend + Frontend | ✅ MVP |
 | Leaflet map location picker + GPS | Frontend | ✅ MVP |
-| Report tracking / status timeline | Frontend + Backend | ✅ MVP |
-| AI category classification | AI + Backend | ✅ MVP |
-| AI priority suggestion | AI + Backend | ✅ MVP |
-| Duplicate candidate detection | Backend + AI + Frontend | ✅ MVP |
-| Operator review + override | Backend + Frontend | ✅ MVP |
-| Report assignment to field worker | Backend + Frontend | ✅ MVP |
-| Field worker task + evidence | Backend + Frontend | ✅ MVP |
-| Operational analytics dashboard | Backend + Frontend | ✅ MVP |
+| AI category classification (NLP) | AI + Backend | ✅ MVP |
+| AI image classification (CV) | CV + Backend | ✅ MVP |
+| AI report generation (summary + authority) | AI + Backend | ✅ MVP |
+| Citizen review + edit of AI report | Frontend + Backend | ✅ MVP |
+| Duplicate detection + auto-link (>0.85) | Backend + AI | ✅ MVP |
+| Duplicate confirmation question (0.75–0.85) | Frontend + Backend | ✅ MVP |
+| Reference number generation + tracking | Backend + Frontend | ✅ MVP |
+| Report tracking without login | Backend + Frontend | ✅ MVP |
+| Authentication + role-based access | Backend | ✅ MVP |
+| Supervisor dashboard + assignment | Backend + Frontend | ✅ MVP |
+| Failed AI queue for Supervisor | Backend + Frontend | ✅ MVP |
+| Field worker task + evidence upload | Backend + Frontend | ✅ MVP |
 | Status history / audit trail | Backend | ✅ MVP |
+| In-app notifications | Backend + Frontend | ✅ MVP |
+| Operational analytics dashboard | Backend + Frontend | ✅ MVP |
+| Operator review per report | — | 🔴 REMOVED |
 | Public issue map | — | ❌ Post-MVP |
 | SLA timers / escalation | — | ❌ Post-MVP |
 | Predictive hotspot analysis | AI | ❌ Post-MVP |
-| Advanced notifications | Backend | ❌ Post-MVP |
+| SMS / Email / Push Notifications | Backend | ❌ Post-MVP |
+| Native mobile app | — | ❌ Post-MVP |
 
 ---
 
-*Document compiled from: CityPulse UX Research Document (Nov 2026), Business Rules & Permissions Document, Architecture discussions, and team technical decisions.*
+*Document compiled from: CityPulse UX Research Document (Nov 2026), Business Rules v2.0, Architecture discussions, and team technical decisions — December 2026*
