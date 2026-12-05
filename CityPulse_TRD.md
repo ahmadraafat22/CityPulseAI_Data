@@ -1,15 +1,15 @@
 # Technical Requirements Document (TRD)
 # CityPulse AI — Urban Issue Reporting & Management Platform
+> **Version 2.0 — Municipal Operator Removed — Citizen Reviews AI Report**
 
 ---
 
 | Field | Details |
 |---|---|
 | **Product** | CityPulse AI |
-| **Document Type** | Technical Requirements Document |
-| **Version** | 1.0 — MVP |
+| **Version** | 2.0 — MVP Updated |
 | **Date** | December 2026 |
-| **Status** | Active — In Development |
+| **Major Change** | Operator role removed; citizen reviews and confirms AI-generated report |
 | **Audience** | Backend, Frontend, ML, CV Engineers |
 
 ---
@@ -37,28 +37,28 @@
 ### 1.1 High-Level Overview
 
 ```
-┌─────────────────────────────────────────┐
-│         Angular Frontend (Web)          │
-│  Citizen App │ Dashboard │ Field Worker  │
-└──────────────────────┬──────────────────┘
-                       │ HTTPS / REST
-                       ▼
-┌─────────────────────────────────────────┐
-│       ASP.NET Core Backend API          │  ◄─── Single Source of Truth
-│  Auth │ Business Logic │ DB │ Jobs      │       (DB, Permissions, Rules)
-└──────────────┬──────────────────────────┘
+┌──────────────────────────────────────────────┐
+│            Angular Frontend (Web)             │
+│  Citizen App │ Supervisor Dashboard │ Worker  │
+└───────────────────────┬──────────────────────┘
+                        │ HTTPS / REST
+                        ▼
+┌──────────────────────────────────────────────┐
+│         ASP.NET Core Backend API             │  ◄── Single Source of Truth
+│  Auth │ Business Logic │ DB │ Jobs           │
+└──────────────┬───────────────────────────────┘
                │ HTTP (internal)
                ▼
 ┌──────────────────────────────────────────────┐
 │          Python AI Services (FastAPI)         │
-│  NLP Classification │ CV │ Similarity Scoring │
-│         ⚠ Advisory Only — No DB Access        │
+│  NLP (Arabic Text) │ CV (Images)              │
+│  Duplicate Scoring │ Report Generation        │
+│      ⚠ Advisory Only — Zero DB Access        │
 └──────────────────────────────────────────────┘
-               │
-               ▼ (via .NET only)
+               │ (via .NET only)
+               ▼
 ┌──────────────────────────────┐
 │  PostgreSQL + PostGIS        │
-│  Primary persistent storage  │
 └──────────────────────────────┘
 ```
 
@@ -66,11 +66,12 @@
 
 | Principle | Rule |
 |---|---|
-| **Single DB gateway** | Only the .NET backend reads/writes the database. AI services have zero direct DB access. |
-| **AI is advisory** | AI outputs are suggestions. A human (operator/supervisor) makes all final decisions. |
-| **Report immutability** | The citizen's original description, photo, and location are never modified after submission. |
-| **AI failure resilience** | AI failure must not block report submission or delete any data. |
-| **Separation of concerns** | AI analysis is stored in a separate record, never overwriting the original report. |
+| **Single DB gateway** | Only .NET reads/writes DB. AI = zero direct DB access. |
+| **Citizen is the final reviewer** | AI generates the report; citizen reviews, edits, and confirms. |
+| **Report immutability** | Original photo, description, and location never modified after confirmation. |
+| **AI failure resilience** | AI failure must not block submission or delete any data. |
+| **No Operator role** | Supervisor handles only exceptions and failed AI cases. |
+| **Anonymous support** | Reports can be submitted without login; tracked by reference number. |
 
 ---
 
@@ -78,78 +79,65 @@
 
 ### 2.1 Backend
 
-| Component | Technology | Notes |
-|---|---|---|
-| Framework | ASP.NET Core 8 | LTS version |
-| Language | C# 12 | |
-| ORM | Entity Framework Core 8 + Npgsql | Code First approach |
-| Background Jobs | Hangfire or .NET BackgroundService | Database-backed, idempotent |
-| Auth | ASP.NET Core Identity + JWT | Role-based claims |
-| Spatial | NetTopologySuite + PostGIS | For geo queries |
-| File Storage | Local filesystem (MVP) → Cloud later | |
-| API Docs | Swagger / OpenAPI | Required from day one |
+| Component | Technology |
+|---|---|
+| Framework | ASP.NET Core 8 |
+| Language | C# 12 |
+| ORM | Entity Framework Core 8 + Npgsql (Code First) |
+| Background Jobs | Hangfire or .NET BackgroundService |
+| Auth | ASP.NET Core Identity + JWT |
+| Spatial | NetTopologySuite + PostGIS |
+| API Docs | Swagger / OpenAPI (from day one) |
 
 ### 2.2 Database
 
-| Component | Technology | Notes |
-|---|---|---|
-| Database | PostgreSQL 15+ | |
-| Spatial Extension | PostGIS | Enables ST_DWithin geo queries |
-| Coordinate System | SRID 4326 (WGS84) | Standard lat/lng |
-| Migrations | EF Core Migrations | Code First — no manual SQL |
+| Component | Technology |
+|---|---|
+| Database | PostgreSQL 15+ |
+| Spatial Extension | PostGIS (ST_DWithin geo queries) |
+| Coordinate System | SRID 4326 (WGS84) |
+| Migrations | EF Core Migrations (Code First) |
 
 ### 2.3 AI Services
 
-| Component | Technology | Notes |
-|---|---|---|
-| API Framework | Python FastAPI | |
-| NLP Model | CAMeL-Lab/bert-base-arabic-camelbert-mix | Arabic text classification |
-| CV Model | To be decided by CV team | Image classification |
-| Similarity | sentence-transformers + cosine similarity | Duplicate detection |
-| Priority | Rule-based initially | ML model after data collection |
+| Component | Technology |
+|---|---|
+| API Framework | Python FastAPI |
+| NLP Model | CAMeL-Lab/bert-base-arabic-camelbert-mix |
+| CV Model | To be decided by CV team |
+| Similarity | sentence-transformers + cosine similarity |
+| Priority | Rule-based initially |
 
 ### 2.4 Frontend
 
-| Component | Technology | Notes |
-|---|---|---|
-| Framework | Angular (latest stable) | |
-| Map Library | Leaflet.js + ngx-leaflet | Free, no API key |
-| Map Tiles | OpenStreetMap | 100% free |
-| GPS | browser navigator.geolocation | Built-in, no API key |
-| HTTP Client | Angular HttpClient | |
-| State Management | NgRx or Angular Signals | Team to decide |
-
-### 2.5 Development Tools
-
-| Tool | Purpose |
+| Component | Technology |
 |---|---|
-| Git + GitHub | Version control |
-| Postman | API testing and shared collection |
-| Docker (optional) | Local dev environment consistency |
-| Swagger UI | API documentation and testing |
+| Framework | Angular (latest stable) |
+| Map Library | Leaflet.js + ngx-leaflet |
+| Map Tiles | OpenStreetMap (free, no API key) |
+| GPS | browser navigator.geolocation |
 
 ---
 
 ## 3. Backend Requirements (.NET)
 
-### 3.1 Code First Approach
-
-> **Decision: Code First with EF Core Migrations.**
-
-Rationale:
-- EF Core knowledge transfers directly from SQL Server experience.
-- Migrations are version-controlled alongside code.
-- Schema changes are traceable and reversible.
-- Easier for the whole team to onboard compared to raw SQL schema management.
+### 3.1 Code First — PostgreSQL Setup
 
 ```csharp
-// Program.cs — PostgreSQL setup
+// Program.cs
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseNpgsql(
         connectionString,
-        npgsql => npgsql.UseNetTopologySuite() // PostGIS support
+        npgsql => npgsql.UseNetTopologySuite()
     )
 );
+```
+
+```bash
+dotnet add package Npgsql.EntityFrameworkCore.PostgreSQL
+dotnet add package NetTopologySuite
+dotnet ef migrations add InitialCreate
+dotnet ef database update
 ```
 
 ### 3.2 Project Structure
@@ -163,124 +151,190 @@ CityPulse.API/
 │   └── AdminController.cs
 ├── Application/
 │   ├── Reports/
-│   │   ├── Commands/        (CreateReport, UpdateStatus, AssignReport)
-│   │   └── Queries/         (GetReport, GetReportQueue, GetDuplicates)
+│   │   ├── Commands/   (CreateReport, ConfirmReport, UpdateStatus, AssignReport)
+│   │   └── Queries/    (GetReport, GetReportQueue, GetFailedAIReports)
 │   ├── AI/
-│   │   └── Commands/        (TriggerAIAnalysis, RetryAIJob)
+│   │   └── Commands/   (TriggerAIAnalysis, RetryAIJob)
 │   └── Users/
 ├── Domain/
-│   ├── Entities/            (Report, AIAnalysis, StatusHistory, User...)
-│   ├── Enums/               (ReportStatus, Priority, Category...)
+│   ├── Entities/       (Report, AIAnalysis, StatusHistory, DuplicateLink...)
+│   ├── Enums/          (ReportStatus, Priority, Category...)
 │   └── ValueObjects/
 ├── Infrastructure/
-│   ├── Persistence/         (AppDbContext, Migrations, Repositories)
-│   ├── AI/                  (AIServiceClient — HTTP calls to Python)
-│   ├── Storage/             (File storage service)
-│   └── BackgroundJobs/      (AI analysis job, retry logic)
+│   ├── Persistence/    (AppDbContext, Migrations)
+│   ├── AI/             (AIServiceClient — HTTP to Python)
+│   ├── Storage/        (File upload)
+│   └── BackgroundJobs/ (AI analysis job, duplicate check job)
 └── Shared/
-    └── DTOs/                (Shared request/response models)
+    └── DTOs/
 ```
 
-> **Note:** CQRS pattern with MediatR is recommended — matches Ahmed's existing experience.
-
-### 3.3 Report Submission Flow
+### 3.3 Report Submission Flow (Updated)
 
 ```
-POST /api/reports
+POST /api/reports/draft
       │
       ▼
 [Validation]
-├── Description: not empty after trim
-├── Location description: not empty
-├── File: validate MIME type (not just extension), max size 10MB
-└── Authorized citizen role required
+├── Description: not empty
+├── Photo: required — validate MIME type, max 10MB
+├── Location: coordinates required + description required
+└── No auth required (anonymous allowed)
       │
       ▼
-[Persist to DB — BEFORE any AI call]
-├── Save Report entity with: description, locationDescription,
-│   mediaPath, citizenId, status=Submitted, createdAt
-└── Return stable Report ID
+[Save Draft Report to DB]
+├── status = Draft
+├── citizenId = NULL if anonymous
+└── Return: draftReportId
       │
       ▼
-[Enqueue Background Job: AIAnalysisJob]
-│   jobId stored in DB, status=PENDING
-│
-▼
-[Return HTTP 201 Created + { reportId }]
+[Enqueue AIAnalysisJob immediately]
+      │
+      ▼
+[Return HTTP 202 Accepted + { draftReportId }]
+(Frontend polls or waits for AI result)
+```
+
+```
+[AI Analysis Complete]
+      │
+      ▼
+POST /api/reports/{draftId}/confirm
+├── Citizen reviews AI-generated report
+├── Citizen optionally edits: category, priority, authority, summary
+└── Citizen confirms
+      │
+      ▼
+[Save confirmed values to Report]
+├── confirmed_category (citizen's final choice)
+├── citizen_edited = true/false
+├── status = Submitted → Under Review (automatic)
+└── Generate Reference Number: CPX-YYYY-XXXXXX
+      │
+      ▼
+[Enqueue DuplicateCheckJob]
+      │
+      ▼
+[Return HTTP 201 Created + { referenceNumber }]
 ```
 
 ### 3.4 AI Job Orchestration
 
 ```
-[AIAnalysisJob executes in background]
+[AIAnalysisJob]
       │
       ▼
-[Call Python /api/analyze]
-Send: { reportId, description, imageUrl, locationDescription }
+[Call NLP Service: POST /api/classify]
+{ description: "Arabic text" }
+      │ (parallel)
+[Call CV Service: POST /api/classify-image]
+{ image_url: "path/to/photo.jpg" }
       │
-      ├── [AI Success]
-      │        ▼
-      │   [Save AIAnalysis record]
-      │   ├── suggestedCategory, confidence
-      │   ├── responsibleAuthority
-      │   ├── generatedSummary
-      │   ├── suggestedPriority
-      │   ├── duplicateCandidates [{ reportId, score }]
-      │   ├── modelName, modelVersion
-      │   ├── processingStatus = COMPLETED
-      │   └── processedAt
+      ▼
+[Fusion Rule in Backend]
+├── Both agree → use agreed category
+├── Disagree   → use higher confidence
+└── One fails  → use the other, log failure
       │
-      └── [AI Failure]
-               ▼
-          [Save AIAnalysis record]
-          ├── processingStatus = FAILED
-          ├── attemptCount++, lastError, failedAt
-          ├── Report stays FULLY available for manual review
-          └── [Enqueue retry job — idempotent]
+      ▼
+[Call Report Generation: POST /api/generate-report]
+{ category, priority, description, image_analysis }
+      │
+      ▼
+[Save AIAnalysis record]
+├── nlp_category, nlp_confidence
+├── cv_category, cv_confidence
+├── final_suggested_category
+├── suggested_priority
+├── suggested_authority
+├── generated_summary
+├── processing_status = COMPLETED / FAILED
+└── model_name, model_version, processed_at
+      │
+      ▼
+[Notify Frontend: AI analysis ready]
+(Frontend can now show the generated report to citizen)
 ```
 
-### 3.5 Status Transition Rules — Enforced in Backend
+### 3.5 Duplicate Check Job
+
+```
+[DuplicateCheckJob — runs after citizen confirms]
+      │
+      ▼
+[PostGIS Query]
+SELECT * FROM Reports
+WHERE ST_DWithin(location::geography, @newLocation::geography, 100)
+AND status NOT IN ('Resolved', 'Rejected')
+AND confirmed_category = @newCategory
+      │
+      ▼
+[Send to Python /api/similarity]
+{ new_text, candidates: [{id, description}] }
+      │
+      ▼
+[Receive scores]
+      │
+  ┌───┴───────────────────┐
+  ▼                       ▼
+Score > 0.85           0.75–0.85
+Auto-link as           Flag for citizen
+Duplicate              confirmation question
+(no question)
+      │
+      ▼
+[Save DuplicateLink record]
+{ source_id, target_id, score, method: "auto"/"citizen_confirmed" }
+```
+
+### 3.6 Status Transitions (Updated — No Operator)
 
 ```csharp
-public static readonly Dictionary<ReportStatus, List<(ReportStatus Next, string[] AllowedRoles)>>
+public static readonly Dictionary<ReportStatus,
+    List<(ReportStatus Next, string[] AllowedRoles)>>
     AllowedTransitions = new()
 {
-    [Submitted]        = [(UnderReview,   ["Supervisor"]),
-                          (Rejected,      ["Supervisor"])],  // reason required
-    [UnderReview]      = [(Assigned,      ["Supervisor"]),
-                          (NeedsMoreInfo, ["Supervisor"])],
-    [NeedsMoreInfo]    = [(UnderReview,   ["Supervisor"])],
-    [Assigned]         = [(InProgress,    ["FieldWorker"])],
-    [InProgress]       = [(Resolved,      ["Supervisor"])],  // after evidence submitted
-    [Resolved]         = [(Reopened,      ["Supervisor"])],  // reason required
+    [Draft]        = [(Submitted,   ["Citizen", "Anonymous"])],  // after AI + confirm
+    [Submitted]    = [(UnderReview, ["System"])],                // automatic
+    [UnderReview]  = [(Assigned,    ["Supervisor"]),
+                      (Rejected,    ["Supervisor"])],            // reason required
+    [Assigned]     = [(InProgress,  ["FieldWorker"])],
+    [InProgress]   = [(Resolved,    ["Supervisor"])],
+    [Resolved]     = [(Reopened,    ["Supervisor"])],            // reason required
+    [Reopened]     = [(UnderReview, ["System"])],                // automatic
 };
 ```
 
-Every transition must create a `StatusHistory` record.
+### 3.7 Reference Number Generation
 
-### 3.6 Duplicate Detection — Backend Role
-
+```csharp
+public string GenerateReferenceNumber()
+{
+    var year = DateTime.UtcNow.Year;
+    var sequence = _context.Reports.Count() + 1;
+    return $"CPX-{year}-{sequence:D6}";
+    // Example: CPX-2026-004821
+}
 ```
-[Background Job: DuplicateCheckJob]
-      │
-      ▼
-[Query DB via PostGIS]
-SELECT reports WHERE
-  ST_DWithin(location, newLocation, 100) -- 100m radius
-  AND category = newReport.category
-  AND status NOT IN (Resolved, Rejected)
-      │
-      ▼
-[Send candidates to Python /api/similarity]
-{ new_description, candidates: [{ id, description }] }
-      │
-      ▼
-[Receive similarity scores]
-Filter: score > 0.75
-      │
-      ▼
-[Save as duplicateCandidates in AIAnalysis record]
-[No automatic merge or delete — supervisor decides]
+
+### 3.8 Authentication — Anonymous Support
+
+```csharp
+// Reports endpoint allows anonymous
+[HttpPost("draft")]
+[AllowAnonymous]  // No auth required
+public async Task<IActionResult> CreateDraft([FromBody] CreateDraftRequest request)
+{
+    var citizenId = User.Identity?.IsAuthenticated == true
+        ? User.GetUserId()
+        : (Guid?)null;  // NULL for anonymous
+    // ...
+}
+
+// Track by reference number (no auth needed)
+[HttpGet("track/{referenceNumber}")]
+[AllowAnonymous]
+public async Task<IActionResult> TrackReport(string referenceNumber) { ... }
 ```
 
 ---
@@ -290,42 +344,54 @@ Filter: score > 0.75
 ### 4.1 Core Entities
 
 ```sql
--- Users (managed by ASP.NET Core Identity)
-AspNetUsers         -- Id, Email, PasswordHash, ...
-AspNetRoles         -- Id, Name (Citizen, FieldWorker, Supervisor, Admin)
-AspNetUserRoles     -- UserId, RoleId
-
 -- Reports
 Reports
-├── Id              UUID PRIMARY KEY
-├── Description     TEXT NOT NULL          -- Original, never modified
-├── LocationDesc    TEXT NOT NULL          -- Citizen's text description of location
-├── MediaPath       TEXT                   -- Path to uploaded photo
-├── Status          VARCHAR(30) NOT NULL   -- Enum: Submitted, UnderReview, ...
-├── Category        VARCHAR(50)            -- Confirmed category (operator-set)
-├── Priority        VARCHAR(20)            -- Confirmed priority (operator-set)
-├── CitizenId       UUID REFERENCES Users
-├── AssignedToId    UUID REFERENCES Users  -- FieldWorker
-├── CreatedAt       TIMESTAMPTZ NOT NULL
-└── UpdatedAt       TIMESTAMPTZ NOT NULL
+├── Id                    UUID PRIMARY KEY
+├── ReferenceNumber       VARCHAR(20) UNIQUE NOT NULL  -- CPX-2026-004821
+├── Description           TEXT NOT NULL                -- Original, never modified
+├── LocationDescription   TEXT NOT NULL                -- Citizen text description
+├── Location              GEOMETRY(Point, 4326) NOT NULL  -- PostGIS
+├── Latitude              FLOAT NOT NULL
+├── Longitude             FLOAT NOT NULL
+├── MediaPath             TEXT NOT NULL                -- Photo required
+├── Status                VARCHAR(30) NOT NULL
+├── AiSuggestedCategory   VARCHAR(50)                  -- AI's original suggestion
+├── ConfirmedCategory     VARCHAR(50)                  -- Citizen's final choice
+├── CitizenEdited         BOOLEAN DEFAULT FALSE        -- Did citizen change AI suggestion?
+├── ConfirmedPriority     VARCHAR(20)
+├── ConfirmedAuthority    TEXT
+├── CitizenId             UUID REFERENCES Users NULL   -- NULL = anonymous
+├── AssignedToId          UUID REFERENCES Users NULL
+├── CreatedAt             TIMESTAMPTZ NOT NULL
+└── UpdatedAt             TIMESTAMPTZ NOT NULL
 
--- AI Analysis (separate from report — never overwrites original)
+-- AI Analysis (separate — never overwrites Report)
 AIAnalysis
-├── Id                  UUID PRIMARY KEY
-├── ReportId            UUID REFERENCES Reports
-├── SuggestedCategory   VARCHAR(50)
-├── Confidence          FLOAT
-├── SuggestedPriority   VARCHAR(20)
-├── ResponsibleAuth     TEXT
-├── GeneratedSummary    TEXT
-├── DuplicateCandidates JSONB   -- [{ reportId, score, distanceMeters }]
-├── ProcessingStatus    VARCHAR(20)  -- PENDING / COMPLETED / FAILED
-├── ModelName           TEXT
-├── ModelVersion        TEXT
-├── AttemptCount        INT DEFAULT 0
-├── LastError           TEXT
-├── ProcessedAt         TIMESTAMPTZ
-└── CreatedAt           TIMESTAMPTZ
+├── Id                    UUID PRIMARY KEY
+├── ReportId              UUID REFERENCES Reports UNIQUE
+├── NlpCategory           VARCHAR(50)
+├── NlpConfidence         FLOAT
+├── CvCategory            VARCHAR(50)
+├── CvConfidence          FLOAT
+├── FinalSuggestedCategory VARCHAR(50)
+├── SuggestedPriority     VARCHAR(20)
+├── SuggestedAuthority    TEXT
+├── GeneratedSummary      TEXT
+├── ProcessingStatus      VARCHAR(20)   -- PENDING / COMPLETED / FAILED
+├── ModelName             TEXT
+├── ModelVersion          TEXT
+├── AttemptCount          INT DEFAULT 0
+├── LastError             TEXT
+└── ProcessedAt           TIMESTAMPTZ
+
+-- Duplicate Links
+DuplicateLinks
+├── Id              UUID PRIMARY KEY
+├── SourceReportId  UUID REFERENCES Reports
+├── TargetReportId  UUID REFERENCES Reports
+├── SimilarityScore FLOAT
+├── Method          VARCHAR(20)  -- auto / citizen_confirmed
+└── CreatedAt       TIMESTAMPTZ
 
 -- Status History (audit trail)
 StatusHistory
@@ -333,10 +399,9 @@ StatusHistory
 ├── ReportId    UUID REFERENCES Reports
 ├── OldStatus   VARCHAR(30)
 ├── NewStatus   VARCHAR(30) NOT NULL
-├── ActorId     UUID REFERENCES Users
-├── Note        TEXT        -- Required for Rejected and Reopened
-├── CreatedAt   TIMESTAMPTZ NOT NULL
-└── (index on ReportId)
+├── ActorId     UUID REFERENCES Users NULL   -- NULL = system/anonymous
+├── Note        TEXT                         -- Required for Rejected/Reopened
+└── CreatedAt   TIMESTAMPTZ NOT NULL
 
 -- Completion Evidence
 CompletionEvidence
@@ -344,41 +409,40 @@ CompletionEvidence
 ├── ReportId        UUID REFERENCES Reports
 ├── FieldWorkerId   UUID REFERENCES Users
 ├── Note            TEXT
-├── MediaPaths      JSONB   -- Array of photo paths
+├── MediaPaths      JSONB
 └── SubmittedAt     TIMESTAMPTZ
-
--- Duplicate Links (operator decisions)
-DuplicateLinks
-├── Id              UUID PRIMARY KEY
-├── ReportId        UUID REFERENCES Reports
-├── CandidateId     UUID REFERENCES Reports
-├── Action          VARCHAR(10)  -- confirmed / rejected
-├── ActorId         UUID REFERENCES Users
-└── CreatedAt       TIMESTAMPTZ
 ```
 
-### 4.2 EF Core Entity Example
+### 4.2 EF Core Entity — Report
 
 ```csharp
 public class Report
 {
     public Guid Id { get; set; }
-    public string Description { get; set; } = null!;      // Never modified
+    public string ReferenceNumber { get; set; } = null!;      // CPX-2026-XXXXXX
+    public string Description { get; set; } = null!;          // Never modified
     public string LocationDescription { get; set; } = null!;
-    public string? MediaPath { get; set; }
+    public Point Location { get; set; } = null!;              // PostGIS — required
+    public double Latitude { get; set; }
+    public double Longitude { get; set; }
+    public string MediaPath { get; set; } = null!;            // Required
     public ReportStatus Status { get; set; }
-    public IssueCategory? Category { get; set; }          // Confirmed by supervisor
-    public Priority? Priority { get; set; }               // Confirmed by supervisor
-    public Guid CitizenId { get; set; }
+    public string? AiSuggestedCategory { get; set; }
+    public string? ConfirmedCategory { get; set; }            // Citizen's final
+    public bool CitizenEdited { get; set; }
+    public string? ConfirmedPriority { get; set; }
+    public string? ConfirmedAuthority { get; set; }
+    public Guid? CitizenId { get; set; }                      // NULL = anonymous
     public Guid? AssignedToId { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
 
     // Navigation
-    public User Citizen { get; set; } = null!;
+    public User? Citizen { get; set; }
     public User? AssignedTo { get; set; }
     public AIAnalysis? AIAnalysis { get; set; }
     public ICollection<StatusHistory> StatusHistory { get; set; } = [];
+    public ICollection<DuplicateLink> DuplicateLinks { get; set; } = [];
 }
 ```
 
@@ -390,96 +454,104 @@ public class Report
 
 ```
 ✅ AI Service DOES:
-├── Receive report data from .NET via HTTP POST
-├── Run image classification (CV team)
-├── Run text analysis for category suggestion (ML team)
-├── Compute cosine similarity for duplicate detection (ML team)
-├── Generate a short structured summary of the report
-├── Suggest responsible authority based on category
-└── Return structured JSON response to .NET
+├── Receive report data from .NET via HTTP
+├── Classify Arabic text → category + confidence (NLP)
+├── Classify uploaded image → category + confidence (CV)
+├── Score text similarity for duplicate detection
+├── Generate structured report summary
+├── Suggest responsible authority
+└── Return JSON to .NET
 
 ❌ AI Service does NOT:
-├── Connect to PostgreSQL directly
-├── Make final classification or assignment decisions
-├── Send responses directly to Angular frontend
-└── Delete or modify any report data
+├── Connect to PostgreSQL
+├── Make final decisions
+├── Communicate with Angular directly
+└── Delete or modify any data
 ```
 
-### 5.2 API Endpoints (Python FastAPI)
+### 5.2 API Endpoints (FastAPI)
 
-#### POST /api/analyze
-Full analysis of a new report.
-
-**Request:**
+#### POST /api/classify — NLP text classification
 ```json
-{
-  "report_id": "uuid",
-  "description": "text description",
-  "image_url": "path/to/image.jpg",
-  "location_description": "text location"
-}
-```
+// Request
+{ "description": "Arabic text description" }
 
-**Response:**
-```json
+// Response
 {
-  "suggested_category": "pothole",
+  "category": "pothole",
   "confidence": 0.87,
-  "suggested_priority": "high",
-  "responsible_authority": "Roads & Infrastructure Department",
-  "generated_summary": "Road damage detected near the described area...",
-  "model_name": "camelbert-mix-v2",
+  "model_name": "camelbert-mix",
   "model_version": "1.0.0"
 }
 ```
 
-#### POST /api/similarity
-Duplicate candidate scoring.
-
-**Request:**
+#### POST /api/classify-image — CV image classification
 ```json
+// Request
+{ "image_url": "path/to/photo.jpg" }
+
+// Response
 {
-  "new_text": "Arabic description of new report",
-  "candidates": [
-    { "id": "uuid-1", "description": "existing report text" },
-    { "id": "uuid-2", "description": "another report text" }
-  ]
+  "category": "pothole",
+  "confidence": 0.91,
+  "model_name": "cv-model-v1",
+  "model_version": "1.0.0"
 }
 ```
 
-**Response:**
+#### POST /api/generate-report — Generate structured report
 ```json
-[
-  { "id": "uuid-1", "score": 0.91 },
-  { "id": "uuid-2", "score": 0.43 }
-]
+// Request
+{
+  "category": "pothole",
+  "confidence": 0.91,
+  "description": "Arabic description",
+  "location_description": "near the school"
+}
+
+// Response
+{
+  "suggested_priority": "high",
+  "suggested_authority": "Roads & Infrastructure Department",
+  "generated_summary": "Road damage detected...",
+  "confidence": 0.87
+}
+```
+
+#### POST /api/similarity — Duplicate scoring
+```json
+// Request
+{
+  "new_text": "Arabic description",
+  "candidates": [
+    { "id": "uuid-1", "description": "existing report text" }
+  ]
+}
+
+// Response
+[{ "id": "uuid-1", "score": 0.91 }]
 ```
 
 #### GET /health
-Health check for .NET backend to verify AI service availability.
-
-**Response:**
 ```json
-{ "status": "healthy", "model_loaded": true }
+{ "status": "healthy", "models_loaded": { "nlp": true, "cv": true } }
 ```
 
-### 5.3 Confidence Thresholds
+### 5.3 Duplicate Thresholds
 
-| Threshold | Behavior |
+| Score | Action |
 |---|---|
-| `confidence >= 0.75` | Display suggestion with confidence % |
-| `0.50 <= confidence < 0.75` | Display suggestion, flagged as low confidence |
-| `confidence < 0.50` | Mark for mandatory human review — no suggestion shown |
-| Similarity `score >= 0.75` | Show as duplicate candidate to supervisor |
+| `> 0.85` | Auto-link — .NET creates DuplicateLink automatically |
+| `0.75 – 0.85` | Frontend shows citizen confirmation question |
+| `< 0.75` | Independent report |
 
-### 5.4 Training Data Strategy
+### 5.4 Confidence Thresholds
 
-| Source | Purpose |
+| Confidence | Behavior |
 |---|---|
-| Team-generated Arabic reports (~300) | Gold standard — 10 members × 30 reports each |
-| 311 NYC / Chicago Open Data | Category & priority structure reference |
-| GPT/Claude-generated Arabic samples | Data augmentation |
-| SemEval / HARD Arabic datasets | NLP classification baseline |
+| `>= 0.75` | Show suggestion normally |
+| `0.50 – 0.75` | Show suggestion with low-confidence warning |
+| `< 0.50` | Flag for Supervisor manual review |
 
 ---
 
@@ -490,177 +562,165 @@ Health check for .NET backend to verify AI service availability.
 | Route | Component | Access |
 |---|---|---|
 | `/` | Home / Landing | Public |
+| `/report/new` | Submit Report — Step 1: Photo + Description | Public (no login) |
+| `/report/review` | AI-Generated Report Review — edit & confirm | Public |
+| `/report/duplicate` | Duplicate Confirmation Question | Public |
+| `/report/success` | Reference Number Display | Public |
+| `/track` | Track Report by Reference Number | Public |
+| `/track/:referenceNumber` | Report Status Timeline | Public |
 | `/auth/login` | Login | Public |
 | `/auth/register` | Register | Public |
-| `/citizen/report/new` | Submit Report | Citizen |
-| `/citizen/reports` | My Reports List | Citizen |
-| `/citizen/reports/:id` | Report Status Detail | Citizen |
+| `/citizen/reports` | My Reports (login required) | Citizen |
 | `/dashboard` | Supervisor Dashboard | Supervisor |
-| `/dashboard/reports` | Report Queue | Supervisor |
-| `/dashboard/reports/:id` | Report Detail + AI Review | Supervisor |
+| `/dashboard/reports` | Report Queue + Failed AI list | Supervisor |
+| `/dashboard/reports/:id` | Report Detail | Supervisor |
 | `/worker/tasks` | My Tasks | FieldWorker |
-| `/worker/tasks/:id` | Task Detail + Evidence | FieldWorker |
+| `/worker/tasks/:id` | Task Detail + Evidence Upload | FieldWorker |
 | `/admin` | Admin Panel | Admin |
 
-### 6.2 Map Integration
+### 6.2 Report Submission Flow (Frontend)
+
+```
+Step 1: Upload Photo (required) + Write Description
+        └── Photo validates MIME type client-side
+        └── Submit button disabled until photo uploaded
+
+Step 2: Mark Location on Map
+        └── GPS auto-detect → show pin → citizen drags to correct
+        └── Text description field (required)
+
+Step 3: [Loading] AI is analyzing...
+        └── Poll /api/reports/{draftId}/analysis-status
+
+Step 4: Review AI-Generated Report
+        ├── Category (editable dropdown)
+        ├── Priority (editable dropdown)
+        ├── Authority (editable text)
+        └── Summary (editable textarea)
+
+Step 4b (if duplicate found 0.75–0.85):
+        └── "We found a similar report nearby. Is this the same issue?"
+            [Yes, same issue] [No, different issue]
+
+Step 5: Confirm & Submit
+        └── Show: Reference Number (CPX-2026-XXXXXX)
+        └── "Save this number to track your report"
+```
+
+### 6.3 AI Suggestion Display Rules
+
+- Always label AI output: **"AI Suggestion"** badge.
+- Always show confidence % next to suggestion.
+- Always show Edit button for every AI-generated field.
+- Never display AI output as a confirmed/final value.
+- Show clear loading state while AI processes.
+
+### 6.4 Map Integration
 
 ```typescript
 // No Google Maps — Leaflet.js only
 npm install leaflet ngx-leaflet @types/leaflet
 
-// Map config
 options: MapOptions = {
-  layers: [
-    tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '© OpenStreetMap contributors'
-    })
-  ],
+  layers: [tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png')],
   zoom: 15,
-  center: latLng(30.0444, 31.2357) // Default: Cairo
+  center: latLng(30.0444, 31.2357)
 };
-```
 
-### 6.3 AI Suggestion Display Rules
-
-- Always label AI suggestions clearly: **"AI Suggestion"** badge.
-- Always show confidence percentage next to suggestion.
-- Always provide an **Override** button for the supervisor.
-- Never display AI suggestion as a confirmed value.
-- If AI analysis is pending or failed: show appropriate state message.
-
-### 6.4 Citizen Report Form Steps
-
-```
-Step 1: Upload Photo (optional)
-Step 2: Write Description (required, Arabic supported)
-Step 3: Describe Location (required text, e.g. "near the intersection of...")
-Step 4: Review AI Suggestion (category + authority)
-Step 5: Confirm and Submit → show Report Reference ID
+onMapClick(event: LeafletMouseEvent) {
+  this.selectedLocation = { lat: event.latlng.lat, lng: event.latlng.lng };
+}
 ```
 
 ---
 
 ## 7. API Contract
 
-### 7.1 Base URL & Versioning
+### 7.1 Base URL & Auth
 
 ```
 Base URL: /api/v1/
 Content-Type: application/json
-Auth Header: Authorization: Bearer <jwt_token>
+Auth: Authorization: Bearer <jwt_token>  (omit for anonymous endpoints)
 ```
 
 ### 7.2 Core Endpoints
 
 #### Reports
 
-| Method | Endpoint | Role | Description |
+| Method | Endpoint | Auth | Description |
 |---|---|---|---|
-| `POST` | `/reports` | Citizen | Submit new report |
-| `GET` | `/reports` | Supervisor | Get report queue (with filters) |
-| `GET` | `/reports/{id}` | Citizen/Supervisor/Worker | Get report details |
-| `PUT` | `/reports/{id}/status` | Role-based | Update report status |
-| `PUT` | `/reports/{id}/category` | Supervisor | Override AI category |
+| `POST` | `/reports/draft` | None | Submit draft (photo + text + location) |
+| `GET` | `/reports/{draftId}/analysis-status` | None | Poll AI status |
+| `POST` | `/reports/{draftId}/confirm` | None | Confirm AI report (with citizen edits) |
+| `POST` | `/reports/{draftId}/duplicate-response` | None | Citizen answers duplicate question |
+| `GET` | `/reports/track/{referenceNumber}` | None | Track by reference number |
+| `GET` | `/reports` | Supervisor | Get report queue |
+| `PUT` | `/reports/{id}/status` | Supervisor/Worker | Update status |
 | `PUT` | `/reports/{id}/assign` | Supervisor | Assign to field worker |
-| `GET` | `/reports/{id}/history` | Supervisor | Get status history |
-| `POST` | `/reports/{id}/duplicates/{candidateId}` | Supervisor | Confirm/reject duplicate |
 
 #### Field Worker Tasks
 
-| Method | Endpoint | Role | Description |
+| Method | Endpoint | Auth | Description |
 |---|---|---|---|
 | `GET` | `/tasks` | FieldWorker | Get assigned tasks |
-| `GET` | `/tasks/{id}` | FieldWorker | Get task details |
-| `POST` | `/tasks/{id}/progress` | FieldWorker | Update progress status |
-| `POST` | `/tasks/{id}/evidence` | FieldWorker | Submit completion evidence + photos |
+| `POST` | `/tasks/{id}/progress` | FieldWorker | Update progress |
+| `POST` | `/tasks/{id}/evidence` | FieldWorker | Submit evidence |
 
 #### Auth
 
-| Method | Endpoint | Role | Description |
+| Method | Endpoint | Auth | Description |
 |---|---|---|---|
-| `POST` | `/auth/register` | Public | Register citizen account |
-| `POST` | `/auth/login` | Public | Login, returns JWT |
-| `POST` | `/auth/refresh` | Authenticated | Refresh JWT token |
+| `POST` | `/auth/register` | None | Register |
+| `POST` | `/auth/login` | None | Login → JWT |
+| `POST` | `/auth/refresh` | None | Refresh token |
 
 #### Admin
 
-| Method | Endpoint | Role | Description |
+| Method | Endpoint | Auth | Description |
 |---|---|---|---|
-| `GET/POST` | `/admin/users` | Admin | List / create users |
-| `PUT` | `/admin/users/{id}/role` | Admin | Update user role |
-| `GET/POST/PUT` | `/admin/categories` | Admin | Manage issue categories |
+| `GET/POST` | `/admin/users` | Admin | Manage users |
+| `PUT` | `/admin/users/{id}/role` | Admin | Update role |
+| `GET/POST/PUT` | `/admin/categories` | Admin | Manage categories |
 
 ### 7.3 Standard Response Envelopes
 
-**Success:**
 ```json
-{
-  "success": true,
-  "data": { ... },
-  "message": "Report created successfully"
-}
+// Success
+{ "success": true, "data": { ... }, "message": "..." }
+
+// Error
+{ "success": false, "error": { "code": "VALIDATION_ERROR", "message": "..." } }
 ```
 
-**Error:**
-```json
-{
-  "success": false,
-  "error": {
-    "code": "VALIDATION_ERROR",
-    "message": "Description is required",
-    "details": { "field": "description" }
-  }
-}
-```
-
-### 7.4 Report Status Enum Values
+### 7.4 Status Enum Values
 
 ```
-Submitted | UnderReview | NeedsMoreInfo | Assigned | InProgress | Resolved | Rejected | Reopened
+Draft | Submitted | UnderReview | Assigned | InProgress | Resolved | Rejected | Reopened
 ```
 
 ---
 
 ## 8. Cross-Team Integration Rules
 
-### 8.1 Backend ↔ AI Service
+### Backend ↔ AI Service
 
 | Rule | Detail |
 |---|---|
 | Communication | HTTP only — .NET calls Python, never the reverse |
-| Trigger | .NET background job calls AI after report is saved |
-| Timeout | 30 seconds max per AI call |
-| Retry | Max 3 attempts with exponential backoff |
-| Fallback | If AI unavailable: set AIAnalysis.ProcessingStatus = FAILED, keep report live |
-| Auth | AI service runs internally — optional API key between .NET and Python |
+| NLP + CV | Called in parallel from background job |
+| Timeout | 30s per AI call |
+| Retry | Max 3 attempts with backoff |
+| Fallback | FAILED status → Supervisor queue |
 
-### 8.2 Backend ↔ Frontend
+### Backend ↔ Frontend
 
 | Rule | Detail |
 |---|---|
-| Contract | Swagger/OpenAPI spec published by backend from day one |
-| Versioning | All endpoints prefixed `/api/v1/` |
-| Shared types | Backend publishes DTO definitions; Frontend types mirror them |
-| File upload | Multipart form data for photo upload |
-| Pagination | All list endpoints paginated: `?page=1&pageSize=20` |
-
-### 8.3 What Backend Provides to AI Team (and when)
-
-```
-Backend sends to AI:
-├── reportId (UUID)
-├── description (string — Arabic text)
-├── imageUrl (accessible path/URL to uploaded photo)
-└── locationDescription (string)
-
-Backend expects from AI:
-├── suggestedCategory (enum string)
-├── confidence (float 0–1)
-├── suggestedPriority (enum string)
-├── responsibleAuthority (string)
-├── generatedSummary (string)
-└── [from /similarity] list of { id, score }
-```
+| Contract | Swagger published from day one |
+| Anonymous | `/reports/draft` and `/reports/track/:ref` require no auth |
+| Polling | Frontend polls analysis-status until COMPLETED or FAILED |
+| Pagination | All lists: `?page=1&pageSize=20` |
 
 ---
 
@@ -668,161 +728,134 @@ Backend expects from AI:
 
 | Requirement | Implementation |
 |---|---|
-| Authentication | JWT Bearer tokens, 1-hour expiry + refresh token |
-| Authorization | Role-based claims enforced at endpoint and resource level |
-| Resource scoping | Citizen → own reports only; FieldWorker → assigned tasks only |
-| File validation | Validate MIME type server-side, not just file extension |
-| File size limit | Max 10MB per upload |
-| Input sanitization | Trim and validate all string inputs |
-| Password hashing | ASP.NET Core Identity default (PBKDF2) |
-| HTTPS | Required in all environments (dev can use dev certificate) |
-| Internal services | AI service not exposed publicly — internal network only |
-| Sensitive data | No personal data in logs; no unrestricted file storage URLs |
+| Anonymous endpoints | `/reports/draft`, `/reports/confirm`, `/track/:ref` — no token needed |
+| Authenticated endpoints | JWT required for Supervisor, Worker, Admin, Citizen (own reports) |
+| Resource scoping | Citizen: own reports; Worker: assigned tasks; Supervisor: all |
+| Photo validation | Server-side MIME type check (not extension), max 10MB |
+| Reference number | Non-guessable format (sequential + prefix — consider UUID if security concern) |
+| HTTPS | Required in all environments |
+| AI service | Internal network only — not exposed publicly |
 
 ---
 
 ## 10. Error Handling Standards
 
-### 10.1 HTTP Status Codes
+### HTTP Status Codes
 
 | Code | Usage |
 |---|---|
 | `200 OK` | Successful GET / PUT |
-| `201 Created` | Successful POST (new resource) |
-| `400 Bad Request` | Validation failure |
-| `401 Unauthorized` | Missing or invalid token |
-| `403 Forbidden` | Valid token but insufficient role/scope |
-| `404 Not Found` | Resource not found |
-| `409 Conflict` | Duplicate resource or invalid state transition |
-| `500 Internal Server Error` | Unexpected server error (never expose stack trace) |
+| `201 Created` | Report confirmed successfully |
+| `202 Accepted` | Draft saved, AI processing queued |
+| `400 Bad Request` | Validation failure (missing photo, empty description) |
+| `401 Unauthorized` | Missing/invalid token |
+| `403 Forbidden` | Insufficient role |
+| `404 Not Found` | Reference number not found |
+| `409 Conflict` | Invalid status transition |
+| `500 Internal Server Error` | Never expose stack trace |
 
-### 10.2 AI Failure Handling
-
-```
-AI Service Unavailable or Error:
-  → DO: Save report, set AIAnalysis.ProcessingStatus = FAILED
-  → DO: Enqueue retry job (max 3 attempts)
-  → DO: Show "AI analysis pending" in dashboard
-  → DO NOT: Delete or invalidate the report
-  → DO NOT: Block the supervisor from manual review
-```
-
-### 10.3 Invalid Status Transition
+### AI Failure Handling
 
 ```
-Invalid transition attempt:
-  → Return: HTTP 409 Conflict
-  → Body: { error: { code: "INVALID_TRANSITION", message: "..." } }
-  → Log: actor, attempted transition, timestamp
+AI Unavailable or Confidence < 0.50:
+  → Save AIAnalysis with ProcessingStatus = FAILED
+  → Add to Supervisor's "needs manual review" queue
+  → DO NOT block report submission
+  → DO NOT delete the draft report
+  → Retry up to 3 times with exponential backoff
 ```
 
 ---
 
 ## 11. Development Methodology
 
-### Why Agile Scrum
-
-| Reason | Explanation |
-|---|---|
-| AI needs iteration | Classification accuracy improves through experimentation and feedback cycles |
-| UX needs validation | Usability testing may require reporting flow changes mid-project |
-| Multiple interfaces | Citizen app, field worker, dashboard — better developed incrementally |
-| Risk reduction | Early integration testing catches AI and system issues before final delivery |
-
-### Sprint Structure (Suggested — 2-week sprints)
+**Agile Scrum — 2-week sprints**
 
 | Sprint | Focus |
 |---|---|
-| **Sprint 0** | Setup: repos, DB schema, API skeleton, Swagger, Docker (if used), team contracts |
-| **Sprint 1** | Auth + User roles + Report submission (Backend + Frontend) |
-| **Sprint 2** | AI analysis pipeline + Basic operator dashboard |
-| **Sprint 3** | Duplicate detection + Field worker interface |
-| **Sprint 4** | Notifications + Status history + Evidence upload |
-| **Sprint 5** | Analytics dashboard + Admin panel |
-| **Sprint 6** | Integration testing + Bug fixes + Performance |
-| **Sprint 7** | Final polish + Demo preparation + Documentation |
+| **Sprint 0** | Repo setup, DB schema, API skeleton with Swagger, Git branches, shared Postman |
+| **Sprint 1** | Auth + Anonymous report submission + Photo upload + Location |
+| **Sprint 2** | AI analysis pipeline + Generated report display + Citizen review flow |
+| **Sprint 3** | Duplicate detection + Citizen duplicate confirmation + Reference tracking |
+| **Sprint 4** | Supervisor dashboard + Assignment + Field worker interface |
+| **Sprint 5** | Evidence upload + Resolution flow + Notifications |
+| **Sprint 6** | Admin panel + Analytics + Failed AI queue |
+| **Sprint 7** | Integration testing + Bug fixes + Demo prep |
 
 ---
 
 ## 12. Team Workflow & Git Strategy
 
-### 12.1 Branch Naming
+### Branch Naming
 
 ```
-main                          ← Protected, production-ready only
-develop                       ← Integration branch
-feature/BE-report-submission  ← Backend feature
-feature/FE-citizen-form       ← Frontend feature
-feature/AI-classification     ← AI team feature
-bugfix/BE-status-transition   ← Bug fix
+main        ← Protected — production ready
+develop     ← Integration branch
+feature/BE-anonymous-report
+feature/BE-ai-orchestration
+feature/FE-citizen-report-flow
+feature/FE-generated-report-review
+feature/AI-nlp-classify
+feature/CV-image-classify
+bugfix/BE-duplicate-threshold
 ```
 
-**Prefix convention:**
-- `BE-` → Backend
-- `FE-` → Frontend
-- `AI-` → ML / AI team
-- `CV-` → Computer Vision team
+### Pull Request Rules
 
-### 12.2 Pull Request Rules
+- PR targets `develop` only — never `main` directly.
+- 1 reviewer minimum from same team.
+- Swagger updated before backend PR approved.
+- PR description: What / Why / How to test.
 
-- PR must target `develop`, never directly to `main`.
-- Minimum 1 reviewer from the same team before merge.
-- Swagger must be updated before backend PR is approved.
-- No PR merged with failing CI checks (if CI is set up).
-- PR description must state: What changed, Why, How to test.
+### Weekly Sync (30 min)
 
-### 12.3 Weekly Sync (30 min)
+Each team: ✅ Done | 🔨 In progress | 🚧 Blockers
 
-Each team reports:
-1. ✅ What was completed this week
-2. 🔨 What is in progress
-3. 🚧 Any blockers or cross-team dependencies
-
-### 12.4 Shared Artifacts (Everyone Keeps Updated)
+### Shared Artifacts
 
 | Artifact | Owner | Location |
 |---|---|---|
-| Swagger / OpenAPI spec | Backend | Auto-generated from code |
-| Shared Postman collection | Backend | GitHub `/docs/postman/` |
-| DB migration history | Backend | EF Migrations folder |
-| AI endpoint contract | AI team | GitHub `/docs/ai-api.md` |
-| This TRD | All teams | GitHub `/docs/TRD.md` |
+| Swagger / OpenAPI | Backend | Auto-generated |
+| Postman Collection | Backend | `/docs/postman/` |
+| AI Endpoint Contract | AI Team | `/docs/ai-api.md` |
+| DB Migrations | Backend | EF Migrations folder |
+| This TRD | All teams | `/docs/TRD.md` |
 
 ---
 
 ## 13. Definition of Done
 
-A feature is **Done** when all of the following are true:
-
 ### Backend Feature
-- [ ] Endpoint implemented and returns correct HTTP status codes
-- [ ] Input validation applied (server-side)
-- [ ] Authorization enforced (correct roles only)
+- [ ] Endpoint returns correct HTTP codes
+- [ ] Photo validation: MIME type + size (server-side)
+- [ ] Anonymous access works where required
 - [ ] StatusHistory record created on status change
-- [ ] AI analysis stored separately from original report
-- [ ] Swagger documentation updated
+- [ ] AI analysis stored separately from Report
+- [ ] Reference number generated and returned
+- [ ] Swagger updated
 - [ ] Postman collection updated
 
 ### AI Feature
-- [ ] Endpoint returns correct JSON structure per contract
+- [ ] Returns correct JSON per contract
 - [ ] Confidence score included in every response
-- [ ] Health check endpoint returns healthy
-- [ ] Failure returns HTTP error (not silent failure)
-- [ ] Contract reviewed and approved by backend team
+- [ ] Health endpoint returns `{ nlp: true, cv: true }`
+- [ ] Failure returns HTTP error (not silent)
+- [ ] Contract reviewed by backend team
 
 ### Frontend Feature
-- [ ] All form validations applied (client-side)
-- [ ] API errors handled gracefully (user sees meaningful message)
-- [ ] AI suggestions clearly labeled with "AI Suggestion" badge
-- [ ] Override controls available wherever AI suggestion is shown
-- [ ] Arabic language and RTL layout verified
-- [ ] Works on Chrome, Firefox, Edge (MVP browsers)
+- [ ] Photo upload required — submit disabled without it
+- [ ] AI-generated report clearly labeled "AI Suggestion"
+- [ ] All AI fields editable before confirmation
+- [ ] Duplicate question shown when score 0.75–0.85
+- [ ] Reference number displayed prominently after submission
+- [ ] Track-by-reference works without login
+- [ ] Arabic RTL layout verified
+- [ ] API errors handled gracefully
 
 ### Any Feature
-- [ ] No hardcoded credentials or sensitive values in code
-- [ ] Feature branch merged into `develop` via PR with review
-- [ ] Tested against the shared Postman collection
+- [ ] No hardcoded credentials
+- [ ] PR merged to `develop` with review
 
 ---
 
-*Technical Requirements Document — CityPulse AI — Version 1.0 — December 2026*
+*Technical Requirements Document — CityPulse AI — Version 2.0 — December 2026*
