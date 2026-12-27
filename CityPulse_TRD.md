@@ -1,13 +1,13 @@
 # Technical Requirements Document (TRD)
 # CityPulse AI — Urban Issue Reporting & Management Platform
-> **Version 2.0 — Municipal Operator Removed — Citizen Reviews AI Report**
+> **Version 2.1 — Aligned with ERD**
 
 ---
 
 | Field | Details |
 |---|---|
 | **Product** | CityPulse AI |
-| **Version** | 2.0 — MVP Updated |
+| **Version** | 2.1 — Data model aligned with ERD |
 | **Date** | December 2026 |
 | **Major Change** | Operator role removed; citizen reviews and confirms AI-generated report |
 | **Audience** | Backend, Frontend, ML, CV Engineers |
@@ -157,11 +157,11 @@ CityPulse.API/
 │   │   └── Commands/   (TriggerAIAnalysis, RetryAIJob)
 │   └── Users/
 ├── Domain/
-│   ├── Entities/       (Report, AIAnalysis, StatusHistory, DuplicateLink...)
-│   ├── Enums/          (ReportStatus, Priority, Category...)
+│   ├── Entities/       (Report, ReportImage, AIAnalysis, AIAnalysisAttempt, DuplicateCheck, Task...)
+│   ├── Enums/          (ReportStatusCode, TaskStatus, ProcessingStatus...)
 │   └── ValueObjects/
 ├── Infrastructure/
-│   ├── Persistence/    (AppDbContext, Migrations)
+│   ├── Persistence/    (AppDbContext : IdentityDbContext, Migrations)
 │   ├── AI/             (AIServiceClient — HTTP to Python)
 │   ├── Storage/        (File upload)
 │   └── BackgroundJobs/ (AI analysis job, duplicate check job)
@@ -177,13 +177,15 @@ POST /api/reports/draft
       ▼
 [Validation]
 ├── Description: not empty
-├── Photo: required — validate MIME type, max 10MB
+├── Photo: required, exactly one — validate MIME type, max 10MB
 ├── Location: coordinates required + description required
 └── No auth required (anonymous allowed)
       │
       ▼
 [Save Draft Report to DB]
-├── status = Draft
+├── StatusId = Draft (ReportStatuses)
+├── ReferenceNumber generated now (NOT NULL): CPX-YYYY-XXXXXX
+├── Photo saved to ReportImages
 ├── citizenId = NULL if anonymous
 └── Return: draftReportId
       │
@@ -206,10 +208,10 @@ POST /api/reports/{draftId}/confirm
       │
       ▼
 [Save confirmed values to Report]
-├── confirmed_category (citizen's final choice)
-├── citizen_edited = true/false
-├── status = Submitted → Under Review (automatic)
-└── Generate Reference Number: CPX-YYYY-XXXXXX
+├── ConfirmedCategoryId, ConfirmedPriorityId, ConfirmedAuthorityId, ConfirmedSummary
+├── CitizenEdited = true/false
+├── ConfirmedAt = now
+└── Status = Submitted → Under Review (automatic, logged in ReportStatusHistory)
       │
       ▼
 [Enqueue DuplicateCheckJob]
@@ -241,15 +243,15 @@ POST /api/reports/{draftId}/confirm
 { category, priority, description, image_analysis }
       │
       ▼
-[Save AIAnalysis record]
-├── nlp_category, nlp_confidence
-├── cv_category, cv_confidence
-├── final_suggested_category
-├── suggested_priority
-├── suggested_authority
-├── generated_summary
-├── processing_status = COMPLETED / FAILED
-└── model_name, model_version, processed_at
+[Save AIAnalyses record + AIAnalysisAttempts row per try]
+├── AnalysisVersion
+├── NlpCategoryId, NlpConfidence
+├── CvCategoryId, CvConfidence
+├── SuggestedCategoryId, SuggestedPriorityId
+├── SuggestedAuthorityId  ← from Categories.AuthorityId
+├── GeneratedSummary
+├── ProcessingStatus = PENDING / COMPLETED / FAILED
+└── ModelName, ModelVersion, ProcessedAt
       │
       ▼
 [Notify Frontend: AI analysis ready]
@@ -263,14 +265,16 @@ POST /api/reports/{draftId}/confirm
       │
       ▼
 [PostGIS Query]
-SELECT * FROM Reports
-WHERE ST_DWithin(location::geography, @newLocation::geography, 100)
-AND status NOT IN ('Resolved', 'Rejected')
-AND confirmed_category = @newCategory
+SELECT r.* FROM "Reports" r
+JOIN "ReportStatuses" s ON s."Id" = r."StatusId"
+WHERE ST_DWithin(r."Location", @newLocation, 100)
+AND s."Name" NOT IN ('Draft', 'Resolved', 'Rejected')
+AND r."ConfirmedCategoryId" = @newCategoryId
+AND r."Id" <> @newReportId
       │
       ▼
 [Send to Python /api/similarity]
-{ new_text, candidates: [{id, description}] }
+{ new_text, candidates: [{id, description}] }  ← OriginalDescription
       │
       ▼
 [Receive scores]
@@ -283,8 +287,9 @@ Duplicate              confirmation question
 (no question)
       │
       ▼
-[Save DuplicateLink record]
-{ source_id, target_id, score, method: "auto"/"citizen_confirmed" }
+[Save DuplicateChecks record per candidate]
+{ NewReportId, CandidateReportId, SimilarityScore,
+  DecisionStatus, DetectionMethod, DecisionAt, CreatedAt }
 ```
 
 ### 3.6 Status Transitions (Updated — No Operator)
@@ -341,108 +346,95 @@ public async Task<IActionResult> TrackReport(string referenceNumber) { ... }
 
 ## 4. Database Schema
 
-### 4.1 Core Entities
+PostgreSQL + PostGIS. All primary keys are `uuid` unless stated. `?` = nullable.
 
-```sql
--- Reports
-Reports
-├── Id                    UUID PRIMARY KEY
-├── ReferenceNumber       VARCHAR(20) UNIQUE NOT NULL  -- CPX-2026-004821
-├── Description           TEXT NOT NULL                -- Original, never modified
-├── LocationDescription   TEXT NOT NULL                -- Citizen text description
-├── Location              GEOMETRY(Point, 4326) NOT NULL  -- PostGIS
-├── Latitude              FLOAT NOT NULL
-├── Longitude             FLOAT NOT NULL
-├── MediaPath             TEXT NOT NULL                -- Photo required
-├── Status                VARCHAR(30) NOT NULL
-├── AiSuggestedCategory   VARCHAR(50)                  -- AI's original suggestion
-├── ConfirmedCategory     VARCHAR(50)                  -- Citizen's final choice
-├── CitizenEdited         BOOLEAN DEFAULT FALSE        -- Did citizen change AI suggestion?
-├── ConfirmedPriority     VARCHAR(20)
-├── ConfirmedAuthority    TEXT
-├── CitizenId             UUID REFERENCES Users NULL   -- NULL = anonymous
-├── AssignedToId          UUID REFERENCES Users NULL
-├── CreatedAt             TIMESTAMPTZ NOT NULL
-└── UpdatedAt             TIMESTAMPTZ NOT NULL
+### 4.1 Identity Tables (ASP.NET Core Identity)
 
--- AI Analysis (separate — never overwrites Report)
-AIAnalysis
-├── Id                    UUID PRIMARY KEY
-├── ReportId              UUID REFERENCES Reports UNIQUE
-├── NlpCategory           VARCHAR(50)
-├── NlpConfidence         FLOAT
-├── CvCategory            VARCHAR(50)
-├── CvConfidence          FLOAT
-├── FinalSuggestedCategory VARCHAR(50)
-├── SuggestedPriority     VARCHAR(20)
-├── SuggestedAuthority    TEXT
-├── GeneratedSummary      TEXT
-├── ProcessingStatus      VARCHAR(20)   -- PENDING / COMPLETED / FAILED
-├── ModelName             TEXT
-├── ModelVersion          TEXT
-├── AttemptCount          INT DEFAULT 0
-├── LastError             TEXT
-└── ProcessedAt           TIMESTAMPTZ
+| Table | Columns |
+|---|---|
+| `Users` | Standard Identity columns, plus FullName? (200), IsActive, AuthorityId? → Authorities, CreatedAt, UpdatedAt? |
+| `Roles` | Id, Name, NormalizedName (unique), ConcurrencyStamp |
+| `UserRoles` | UserId, RoleId (composite PK) |
+| `UserClaims` / `RoleClaims` | Id `int`, UserId / RoleId, ClaimType, ClaimValue |
+| `UserLogins` | LoginProvider + ProviderKey (PK), ProviderDisplayName, UserId |
+| `UserTokens` | UserId + LoginProvider + Name (PK), Value |
 
--- Duplicate Links
-DuplicateLinks
-├── Id              UUID PRIMARY KEY
-├── SourceReportId  UUID REFERENCES Reports
-├── TargetReportId  UUID REFERENCES Reports
-├── SimilarityScore FLOAT
-├── Method          VARCHAR(20)  -- auto / citizen_confirmed
-└── CreatedAt       TIMESTAMPTZ
+### 4.2 Lookup Tables
 
--- Status History (audit trail)
-StatusHistory
-├── Id          UUID PRIMARY KEY
-├── ReportId    UUID REFERENCES Reports
-├── OldStatus   VARCHAR(30)
-├── NewStatus   VARCHAR(30) NOT NULL
-├── ActorId     UUID REFERENCES Users NULL   -- NULL = system/anonymous
-├── Note        TEXT                         -- Required for Rejected/Reopened
-└── CreatedAt   TIMESTAMPTZ NOT NULL
+| Table | Columns |
+|---|---|
+| `Authorities` | Id, Name (150, unique), Description?, ContactInfo? (255), IsActive, CreatedAt, UpdatedAt? |
+| `Categories` | Id, AuthorityId → Authorities, Name (150, unique), Description?, IsActive, CreatedAt |
+| `Priorities` | Id, Name (50, unique), Level `int` (unique), Description? |
+| `ReportStatuses` | Id, Name (50, unique), Description? |
 
--- Completion Evidence
-CompletionEvidence
-├── Id              UUID PRIMARY KEY
-├── ReportId        UUID REFERENCES Reports
-├── FieldWorkerId   UUID REFERENCES Users
-├── Note            TEXT
-├── MediaPaths      JSONB
-└── SubmittedAt     TIMESTAMPTZ
-```
+### 4.3 Report Tables
 
-### 4.2 EF Core Entity — Report
+| Table | Columns |
+|---|---|
+| `Reports` | Id, ReferenceNumber (30, unique), CitizenId? → Users, OriginalDescription, LocationDescription (500), Location `geography(Point,4326)`, ConfirmedCategoryId?, ConfirmedPriorityId?, ConfirmedAuthorityId?, ConfirmedSummary?, CitizenEdited, StatusId → ReportStatuses, CreatedAt, UpdatedAt?, ConfirmedAt? |
+| `ReportImages` | Id, ReportId (**unique**: one image per report), FileName?, FilePath (1000), ContentType (100), FileSize `bigint`, UploadedAt |
+| `ReportStatusHistory` | Id, ReportId, OldStatusId?, NewStatusId, ChangedById? (NULL = system/anonymous), Reason?, CreatedAt |
+| `ReportNotes` | Id, ReportId, AuthorId → Users, Content, IsInternal, CreatedAt |
+| `Notifications` | Id, UserId → Users (required), ReportId?, Title (200), Message, IsRead, CreatedAt, ReadAt? |
+
+### 4.4 AI & Duplicate Tables
+
+| Table | Columns |
+|---|---|
+| `AIAnalyses` | Id, ReportId, AnalysisVersion, NlpCategoryId?, NlpConfidence? `decimal(5,4)`, CvCategoryId?, CvConfidence? `decimal(5,4)`, SuggestedCategoryId?, SuggestedPriorityId?, SuggestedAuthorityId?, GeneratedSummary?, ProcessingStatus (30), ModelName?, ModelVersion?, CreatedAt, ProcessedAt? |
+| `AIAnalysisAttempts` | Id, AIAnalysisId, AttemptNumber, Status (30), ErrorMessage?, StartedAt?, CompletedAt? |
+| `DuplicateChecks` | Id, NewReportId, CandidateReportId, SimilarityScore? `decimal(5,4)`, DecisionStatus (30), DetectionMethod? (30), DecisionAt?, CreatedAt |
+
+### 4.5 Task Tables
+
+| Table | Columns |
+|---|---|
+| `Tasks` | Id, ReportId (**unique**: one task per report), Title? (200), Description?, Status (40), CompletionNote?, CreatedAt, StartedAt?, SubmittedForVerificationAt?, CompletedAt? |
+| `TaskAssignments` | Id, TaskId, FieldWorkerId, AssignedById, AssignedAt, CompletedAt?, IsActive |
+| `TaskEvidenceImages` | Id, TaskId, TaskAssignmentId, FileName?, FilePath (1000), ContentType (100), FileSize, EvidenceType? (30), UploadedById, UploadedAt |
+| `TaskReviews` | Id, TaskId, SupervisorId, Decision (30), ReviewNotes?, RejectionReason?, ReviewedAt |
+| `TaskStatusHistory` | Id, TaskId, OldStatus? (40), NewStatus (40), ChangedById?, Reason?, CreatedAt |
+
+### 4.6 Proposed Values (not defined in the ERD — team to confirm)
+
+| Field | Values |
+|---|---|
+| `Tasks.Status` | Assigned, InProgress, SubmittedForVerification, Completed |
+| `TaskReviews.Decision` | Approved, Rejected |
+| `TaskEvidenceImages.EvidenceType` | Before, After |
+| `DuplicateChecks.DecisionStatus` | PendingCitizen, AutoLinked, CitizenConfirmed, CitizenRejected, NotDuplicate |
+| `DuplicateChecks.DetectionMethod` | TextSimilarity |
+
+### 4.7 EF Core Entity — Report
 
 ```csharp
 public class Report
 {
     public Guid Id { get; set; }
-    public string ReferenceNumber { get; set; } = null!;      // CPX-2026-XXXXXX
-    public string Description { get; set; } = null!;          // Never modified
-    public string LocationDescription { get; set; } = null!;
-    public Point Location { get; set; } = null!;              // PostGIS — required
-    public double Latitude { get; set; }
-    public double Longitude { get; set; }
-    public string MediaPath { get; set; } = null!;            // Required
-    public ReportStatus Status { get; set; }
-    public string? AiSuggestedCategory { get; set; }
-    public string? ConfirmedCategory { get; set; }            // Citizen's final
-    public bool CitizenEdited { get; set; }
-    public string? ConfirmedPriority { get; set; }
-    public string? ConfirmedAuthority { get; set; }
+    public string ReferenceNumber { get; set; } = null!;
     public Guid? CitizenId { get; set; }                      // NULL = anonymous
-    public Guid? AssignedToId { get; set; }
-    public DateTimeOffset CreatedAt { get; set; }
-    public DateTimeOffset UpdatedAt { get; set; }
+    public string OriginalDescription { get; set; } = null!;  // Never modified
+    public string LocationDescription { get; set; } = null!;
+    public Point Location { get; set; } = null!;              // geography(Point,4326): X = lng, Y = lat
+    public Guid? ConfirmedCategoryId { get; set; }
+    public Guid? ConfirmedPriorityId { get; set; }
+    public Guid? ConfirmedAuthorityId { get; set; }
+    public string? ConfirmedSummary { get; set; }
+    public bool CitizenEdited { get; set; }
+    public Guid StatusId { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public DateTime? UpdatedAt { get; set; }
+    public DateTime? ConfirmedAt { get; set; }
 
     // Navigation
     public User? Citizen { get; set; }
-    public User? AssignedTo { get; set; }
-    public AIAnalysis? AIAnalysis { get; set; }
-    public ICollection<StatusHistory> StatusHistory { get; set; } = [];
-    public ICollection<DuplicateLink> DuplicateLinks { get; set; } = [];
+    public ReportStatus Status { get; set; } = null!;
+    public ReportImage? Image { get; set; }
+    public Task? Task { get; set; }                           // CityPulse entity
+    public ICollection<AIAnalysis> Analyses { get; set; } = [];
+    public ICollection<ReportStatusHistory> StatusHistory { get; set; } = [];
+    public ICollection<DuplicateCheck> DuplicateChecks { get; set; } = [];
 }
 ```
 
@@ -512,7 +504,6 @@ public class Report
 // Response
 {
   "suggested_priority": "high",
-  "suggested_authority": "Roads & Infrastructure Department",
   "generated_summary": "Road damage detected...",
   "confidence": 0.87
 }
@@ -541,7 +532,7 @@ public class Report
 
 | Score | Action |
 |---|---|
-| `> 0.85` | Auto-link — .NET creates DuplicateLink automatically |
+| `> 0.85` | Auto-link — .NET saves DuplicateChecks as AutoLinked |
 | `0.75 – 0.85` | Frontend shows citizen confirmation question |
 | `< 0.75` | Independent report |
 
@@ -595,7 +586,7 @@ Step 3: [Loading] AI is analyzing...
 Step 4: Review AI-Generated Report
         ├── Category (editable dropdown)
         ├── Priority (editable dropdown)
-        ├── Authority (editable text)
+        ├── Authority (editable dropdown)
         └── Summary (editable textarea)
 
 Step 4b (if duplicate found 0.75–0.85):
@@ -657,7 +648,11 @@ Auth: Authorization: Bearer <jwt_token>  (omit for anonymous endpoints)
 | `GET` | `/reports/track/{referenceNumber}` | None | Track by reference number |
 | `GET` | `/reports` | Supervisor | Get report queue |
 | `PUT` | `/reports/{id}/status` | Supervisor/Worker | Update status |
-| `PUT` | `/reports/{id}/assign` | Supervisor | Assign to field worker |
+| `PUT` | `/reports/{id}/assign` | Supervisor | Create task / assign field worker |
+| `GET/POST` | `/reports/{id}/notes` | Supervisor/Worker | Report notes |
+| `GET` | `/categories`, `/priorities`, `/authorities` | None | Dropdown values |
+| `GET` | `/notifications` | Authenticated | My notifications |
+| `PUT` | `/notifications/{id}/read` | Authenticated | Mark as read |
 
 #### Field Worker Tasks
 
@@ -665,7 +660,9 @@ Auth: Authorization: Bearer <jwt_token>  (omit for anonymous endpoints)
 |---|---|---|---|
 | `GET` | `/tasks` | FieldWorker | Get assigned tasks |
 | `POST` | `/tasks/{id}/progress` | FieldWorker | Update progress |
-| `POST` | `/tasks/{id}/evidence` | FieldWorker | Submit evidence |
+| `POST` | `/tasks/{id}/evidence` | FieldWorker | Upload evidence images |
+| `POST` | `/tasks/{id}/submit` | FieldWorker | Submit for verification |
+| `POST` | `/tasks/{id}/review` | Supervisor | Approve or reject work |
 
 #### Auth
 
@@ -681,7 +678,8 @@ Auth: Authorization: Bearer <jwt_token>  (omit for anonymous endpoints)
 |---|---|---|---|
 | `GET/POST` | `/admin/users` | Admin | Manage users |
 | `PUT` | `/admin/users/{id}/role` | Admin | Update role |
-| `GET/POST/PUT` | `/admin/categories` | Admin | Manage categories |
+| `GET/POST/PUT` | `/admin/categories` | Admin | Manage categories (deactivate, no delete) |
+| `GET/POST/PUT` | `/admin/authorities` | Admin | Manage authorities |
 
 ### 7.3 Standard Response Envelopes
 
@@ -758,7 +756,8 @@ Draft | Submitted | UnderReview | Assigned | InProgress | Resolved | Rejected | 
 
 ```
 AI Unavailable or Confidence < 0.50:
-  → Save AIAnalysis with ProcessingStatus = FAILED
+  → Log each try in AIAnalysisAttempts (ErrorMessage)
+  → Save AIAnalyses with ProcessingStatus = FAILED
   → Add to Supervisor's "needs manual review" queue
   → DO NOT block report submission
   → DO NOT delete the draft report
@@ -829,7 +828,7 @@ Each team: ✅ Done | 🔨 In progress | 🚧 Blockers
 - [ ] Endpoint returns correct HTTP codes
 - [ ] Photo validation: MIME type + size (server-side)
 - [ ] Anonymous access works where required
-- [ ] StatusHistory record created on status change
+- [ ] ReportStatusHistory / TaskStatusHistory record created on status change
 - [ ] AI analysis stored separately from Report
 - [ ] Reference number generated and returned
 - [ ] Swagger updated
@@ -858,4 +857,4 @@ Each team: ✅ Done | 🔨 In progress | 🚧 Blockers
 
 ---
 
-*Technical Requirements Document — CityPulse AI — Version 2.0 — December 2026*
+*Technical Requirements Document — CityPulse AI — Version 2.1 — December 2026*

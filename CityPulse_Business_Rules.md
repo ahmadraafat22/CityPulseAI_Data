@@ -37,6 +37,10 @@
 | BR-18 | قنوات الإشعارات | داخل الموقع فقط في MVP | ✅ DECIDED |
 | BR-19 | من يختار الـ Category؟ | AI يصنف أولاً، المواطن يعدّل إن أراد، ثم يؤكد | ✅ DECIDED |
 | BR-20 | التقرير المولَّد (Generated Report) | يظهر للمواطن بعد التحليل ليراجعه ويعدّله قبل الإرسال | ✅ DECIDED |
+| BR-21 | كم صورة لكل بلاغ؟ | صورة واحدة | ✅ DECIDED |
+| BR-22 | ربط الفئة بالجهة المختصة | كل فئة تتبع جهة واحدة | ✅ DECIDED |
+| BR-23 | تنفيذ العمل | مهمة واحدة لكل بلاغ + مراجعة المشرف | ✅ DECIDED |
+| BR-24 | إشعارات المستخدم المجهول | لا توجد إشعارات مخزنة — التتبع برقم المرجع | ✅ DECIDED |
 
 ---
 
@@ -70,17 +74,19 @@ Flow الجديد:
 **التطبيق في الـ Database:**
 
 ```
-Reports Table:
-├── ai_suggested_category    VARCHAR   -- اقتراح الـ AI الأولي
-├── ai_confidence            FLOAT     -- نسبة ثقة الـ AI
-├── confirmed_category       VARCHAR   -- الفئة بعد مراجعة المواطن (القرار النهائي)
-└── citizen_edited           BOOLEAN   -- هل عدّل المواطن اقتراح الـ AI؟
+AIAnalyses (اقتراح الـ AI):
+├── SuggestedCategoryId
+└── NlpConfidence / CvConfidence
+
+Reports (القرار النهائي):
+├── ConfirmedCategoryId
+└── CitizenEdited
 ```
 
 **قواعد التطبيق:**
-- `ai_suggested_category` يُخزَّن دائماً لأغراض التحليل والتحسين المستقبلي للنموذج.
-- `confirmed_category` هو ما يعدّله المواطن — أو نفس AI suggestion لو لم يعدّل.
-- `citizen_edited = true` لو المواطن غيّر أي حقل — مفيد لتقييم دقة الـ AI.
+- `AIAnalyses.SuggestedCategoryId` يُخزَّن دائماً لأغراض التحليل والتحسين المستقبلي للنموذج.
+- `Reports.ConfirmedCategoryId` هو ما يعدّله المواطن — أو نفس AI suggestion لو لم يعدّل.
+- `CitizenEdited = true` لو المواطن غيّر أي حقل — مفيد لتقييم دقة الـ AI.
 - لا يوجد Operator يراجع أو يتدخل.
 
 ---
@@ -140,7 +146,7 @@ Flow الجديد:
 **قواعد إضافية:**
 - البلاغ المكرر لا يُحذف — يُربط بالبلاغ الأصلي.
 - المواطن يرى رقم البلاغ الأصلي ويمكنه تتبعه.
-- يُنشأ `DuplicateLinks` record يوضح: المصدر، الهدف، طريقة الاكتشاف (auto/citizen_confirmed).
+- يُنشأ `DuplicateChecks` record يوضح: البلاغ الجديد، المرشح، النسبة، القرار، وطريقة الاكتشاف.
 
 ---
 
@@ -165,7 +171,8 @@ Reopened          → Under Review    (تلقائي فور الـ Reopen)
 - السبب إلزامي عند الـ Reopen.
 - الأدلة السابقة تُحفظ ولا تُحذف.
 - الـ Assignment السابق يُلغى تلقائياً عند الرجوع لـ Under Review.
-- يُنشأ `StatusHistory` record في كل انتقال.
+- يُنشأ `ReportStatusHistory` record في كل انتقال.
+- المهمة نفسها تبقى، ويُضاف `TaskAssignments` جديد عند إعادة التعيين.
 
 ---
 
@@ -178,29 +185,13 @@ Reopened          → Under Review    (تلقائي فور الـ Reopen)
 
 ```sql
 Reports Table:
-├── location_description  TEXT        -- وصف المواطن النصي (لا يتغير)
-├── location              GEOMETRY    -- PostGIS Point (SRID 4326) — للـ Geo Queries
-├── latitude              FLOAT       -- للقراءة السريعة
-└── longitude             FLOAT       -- للقراءة السريعة
-```
-
-**في EF Core:**
-
-```csharp
-using NetTopologySuite.Geometries;
-
-public class Report
-{
-    public string LocationDescription { get; set; } = null!;  // النص الإلزامي
-    public Point Location { get; set; } = null!;              // PostGIS — إلزامي
-    public double Latitude { get; set; }                      // للعرض السريع
-    public double Longitude { get; set; }                     // للعرض السريع
-}
+├── LocationDescription  VARCHAR(500)           -- وصف المواطن النصي
+└── Location             GEOGRAPHY(Point,4326)  -- خط الطول = X ، خط العرض = Y
 ```
 
 **قواعد التخزين:**
-- `location_description` إلزامي دائماً.
-- `location` (PostGIS Point) إلزامي — المواطن لازم يحدد موقعه على الخريطة.
+- `LocationDescription` إلزامي دائماً.
+- `Location` (PostGIS Point) إلزامي — المواطن لازم يحدد موقعه على الخريطة.
 - المواطن يمكنه سحب الـ Pin لتصحيح الموقع قبل الإرسال.
 
 ---
@@ -238,9 +229,9 @@ PostgreSQL  ←── لا يتصل به AI مطلقاً
 
 **قواعد مهمة:**
 - لا يُحذف أي بلاغ تلقائياً — فقط يُربط.
-- المواطن يتلقى إشعاراً بأن بلاغه اعتُبر مكرراً.
+- المواطن المسجل يتلقى إشعاراً بأن بلاغه اعتُبر مكرراً.
 - المواطن يمكنه تتبع البلاغ الأصلي برقمه.
-- يُنشأ `DuplicateLinks` record يوضح: النسبة، الطريقة (auto/citizen_confirmed).
+- يُنشأ `DuplicateChecks` record يوضح: النسبة، القرار، والطريقة.
 
 > ⚠️ **ملاحظة تقنية مهمة:** الـ Threshold (0.85) قابل للضبط في الـ configuration بعد الاختبار الفعلي.
 
@@ -259,7 +250,8 @@ PostgreSQL  ←── لا يتصل به AI مطلقاً
 
 في كل الحالات:
 ✅ البلاغ يُحفظ كاملاً
-✅ AIAnalysis.ProcessingStatus = FAILED أو PENDING
+✅ AIAnalyses.ProcessingStatus = FAILED أو PENDING
+✅ كل محاولة تُسجَّل في AIAnalysisAttempts
 ✅ يظهر للـ Supervisor في قائمة "يحتاج مراجعة يدوية"
 ✅ Retry job يُضاف في Queue (max 3 مرات)
 ❌ لا يُحذف البلاغ
@@ -382,8 +374,8 @@ Admin       → يدير النظام
 **القرار النهائي: ✅ 100 متر**
 
 ```sql
-WHERE ST_DWithin(location::geography, @newLocation::geography, 100)
-AND status NOT IN ('Resolved', 'Rejected')
+WHERE ST_DWithin(r."Location", @newLocation, 100)
+AND s."Name" NOT IN ('Draft', 'Resolved', 'Rejected')   -- s = ReportStatuses
 ```
 
 ---
@@ -419,8 +411,8 @@ AND status NOT IN ('Resolved', 'Rejected')
 **القرار النهائي: ✅ داخل الموقع فقط في MVP**
 
 **مدعوم:**
-- إشعار داخل الموقع عند كل تغيير في حالة البلاغ.
-- المواطن يرى الإشعار عند تتبعه للبلاغ برقم المرجع.
+- إشعار داخل الموقع للمستخدم المسجل عند كل تغيير في حالة البلاغ.
+- المستخدم المجهول يرى الحالة والخط الزمني عند التتبع برقم المرجع.
 
 **مؤجل لما بعد MVP:**
 - SMS / Email / Push Notifications.
@@ -486,13 +478,36 @@ Flow:
 
 ---
 
+### BR-21 — كم صورة لكل بلاغ؟
+**القرار النهائي: ✅ صورة واحدة** — تُخزَّن في `ReportImages` و `ReportId` فيه unique.
+
+---
+
+### BR-22 — ربط الفئة بالجهة المختصة
+**القرار النهائي: ✅** كل `Category` تتبع `Authority` واحدة. الـ Backend يقترح الجهة من الفئة، والمواطن يمكنه تغييرها من قائمة.
+
+---
+
+### BR-23 — تنفيذ العمل
+**القرار النهائي: ✅**
+- مهمة واحدة لكل بلاغ (`Tasks`)، وتعيين نشط واحد (`TaskAssignments`).
+- الأدلة في `TaskEvidenceImages`، وقرار المشرف في `TaskReviews`.
+- القبول → البلاغ Resolved. الرفض (مع سبب) → المهمة ترجع In Progress.
+
+---
+
+### BR-24 — إشعارات المستخدم المجهول
+**القرار النهائي: ✅** `Notifications.UserId` إلزامي، لذلك لا تُخزَّن إشعارات للمستخدم المجهول.
+
+---
+
 ## قواعد عامة غير قابلة للتفاوض
 
 ```
 1. بيانات المواطن الأصلية (صورة + وصف + موقع) لا تُعدَّل بعد التأكيد.
 2. AI لا يتصل بالـ Database مباشرة أبداً.
 3. لا يُحذف أي بلاغ تلقائياً لأي سبب — يُربط فقط.
-4. كل تغيير في الحالة يُنشئ StatusHistory record إلزامياً.
+4. كل تغيير في الحالة يُنشئ ReportStatusHistory record إلزامياً.
 5. الرفض وإعادة الفتح يستلزمان سبباً مكتوباً إلزامياً.
 6. فشل الـ AI لا يوقف استقبال البلاغات — يُحفظ ويُراجَع يدوياً.
 7. المواطن يرى بلاغه فقط (بحسابه أو برقم المرجع).
@@ -516,7 +531,9 @@ Flow:
 | ديسمبر 2026 | BR-17 | تحديث: Anonymous reporting مدعوم |
 | ديسمبر 2026 | BR-19 | جديد: AI يصنف أولاً، المواطن يعدّل |
 | ديسمبر 2026 | BR-20 | جديد: Generated Report للمراجعة قبل الإرسال |
+| ديسمبر 2026 | BR-01, 03, 05, 18 | تحديث: أسماء الجداول والحقول حسب الـ ERD |
+| ديسمبر 2026 | BR-21 إلى BR-24 | جديد: قرارات مستنتجة من الـ ERD |
 
 ---
 
-*CityPulse AI — Business Rules & Decisions Log — الإصدار 2.0 — ديسمبر 2026*
+*CityPulse AI — Business Rules & Decisions Log — الإصدار 2.1 — ديسمبر 2026*

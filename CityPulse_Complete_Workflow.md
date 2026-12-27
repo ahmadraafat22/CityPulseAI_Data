@@ -2,7 +2,7 @@
 
 > **Source:** Combined from UX Research Document, Business Rules & Permissions Doc, Architecture decisions, and team decisions made in project discussions.
 > **Last updated:** December 2026
-> **Version:** 2.0 — Municipal Operator Removed — Citizen Reviews AI Report
+> **Version:** 2.1 — Aligned with ERD (table definitions: TRD section 4)
 
 ---
 
@@ -30,7 +30,7 @@ CityPulse AI is an urban issue reporting and management platform connecting:
 | Citizen Web App | Citizen / Reporter | Submit reports, track progress via reference number |
 | Supervisor Dashboard | Supervisor | Assign tasks, verify resolutions, handle AI failures |
 | Field Worker Interface | Field Worker | View assigned jobs, submit evidence |
-| Admin Interface | Administrator | Manage users, roles, categories |
+| Admin Interface | Administrator | Manage users, roles, categories, authorities |
 
 > **🔴 Removed:** Municipal Operator role — no dedicated human reviewer per report.
 > The AI generates the report; the citizen reviews, edits, and confirms it.
@@ -79,7 +79,7 @@ PostgreSQL Database + PostGIS extension
      │
      ▼
 [Step 1: Media + Description]
-├── Upload photo(s)   ← MANDATORY — submit disabled without photo
+├── Upload one photo  ← MANDATORY — submit disabled without photo
 └── Write Arabic description (required, non-empty)
      │
      ▼
@@ -99,7 +99,7 @@ PostgreSQL Database + PostGIS extension
 ├── Citizen sees full generated report:
 │   ├── Category        [editable dropdown]
 │   ├── Priority        [editable dropdown]
-│   ├── Authority       [editable text]
+│   ├── Authority       [editable dropdown]
 │   └── Summary         [editable textarea]
 ├── Every field shows: "AI Suggestion" badge + confidence %
 └── Citizen can edit any field before confirming
@@ -146,7 +146,7 @@ PostgreSQL Database + PostGIS extension
 ├── Status Timeline:
 │   Draft → Submitted → Under Review → Assigned → In Progress → Resolved
 ├── Citizen-visible notes only (no internal notes shown)
-└── In-app notification if status changed
+└── Stored in-app notifications: registered users only
 ```
 
 For registered citizens:
@@ -181,7 +181,7 @@ For registered citizens:
      │
      ├── [Section A: Citizen Submission — read only]
      │   ├── Original Arabic description
-     │   ├── Uploaded photo(s)
+     │   ├── Uploaded photo
      │   └── Location on map
      │
      ├── [Section B: AI Analysis Results]
@@ -219,21 +219,23 @@ For registered citizens:
 ├── Citizen-confirmed description
 ├── Citizen-confirmed category
 ├── Citizen-confirmed summary
-├── Original citizen photos
+├── Original citizen photo
 ├── Location on Leaflet map
 └── Current status badge
      │
      ▼
-[Start Work → Status: In Progress]
+[Start Work → Task: InProgress, Report: In Progress]
      │
      ▼
 [Complete Job]
 ├── Write completion note
 ├── Upload evidence photos (before/after)
-└── [Submit for Verification]
+└── [Submit for Verification] → Task: SubmittedForVerification
      │
      ▼
-[Supervisor verifies → Status: Resolved]
+[Supervisor review — saved in TaskReviews]
+├── Approved → Task: Completed, Report: Resolved
+└── Rejected (reason) → Task: InProgress, Report stays In Progress
 ```
 
 ---
@@ -256,10 +258,11 @@ POST /api/reports/draft
          │
          ▼
 [Persist Draft Report to DB]
-├── status = Draft
-├── citizenId = NULL if anonymous
-├── Save: description, locationDescription, location (PostGIS),
-│         latitude, longitude, mediaPath
+├── StatusId = Draft
+├── ReferenceNumber generated now (CPX-YYYY-XXXXXX)
+├── CitizenId = NULL if anonymous
+├── Save: OriginalDescription, LocationDescription, Location
+├── Save photo to ReportImages
 └── Return: draftReportId
          │
          ▼
@@ -282,24 +285,20 @@ POST /api/reports/{draftId}/confirm
          ▼
 [Citizen submits reviewed + (optionally edited) report]
 Body: {
-  confirmedCategory,
-  confirmedPriority,
-  confirmedAuthority,
+  confirmedCategoryId,
+  confirmedPriorityId,
+  confirmedAuthorityId,
   confirmedSummary,
   citizenEdited: true/false
 }
          │
          ▼
 [Save confirmed values to Report]
-├── confirmed_category  ← citizen's final choice
-├── confirmed_priority
-├── confirmed_authority
-├── citizen_edited      ← true if citizen changed any AI field
-└── status: Draft → Submitted → Under Review (automatic)
-         │
-         ▼
-[Generate Reference Number]
-└── Format: CPX-{YYYY}-{XXXXXX}  e.g. CPX-2026-004821
+├── ConfirmedCategoryId, ConfirmedPriorityId, ConfirmedAuthorityId
+├── ConfirmedSummary
+├── CitizenEdited       ← true if citizen changed any AI field
+├── ConfirmedAt
+└── Status: Draft → Submitted → Under Review (automatic)
          │
          ▼
 [Enqueue DuplicateCheckJob]
@@ -332,15 +331,16 @@ Body: {
               { category, confidence, description, location_description }
                                   │
                                   ▼
-              [Save AIAnalysis Record — SEPARATE from original report]
-              ├── nlp_category, nlp_confidence
-              ├── cv_category, cv_confidence
-              ├── final_suggested_category
-              ├── suggested_priority, suggested_authority
-              ├── generated_summary
-              ├── processing_status: COMPLETED / FAILED / PENDING
-              ├── model_name, model_version
-              └── processed_at timestamp
+              [Save AIAnalyses record — SEPARATE from original report]
+              ├── AnalysisVersion
+              ├── NlpCategoryId, NlpConfidence
+              ├── CvCategoryId, CvConfidence
+              ├── SuggestedCategoryId, SuggestedPriorityId
+              ├── SuggestedAuthorityId (from the category's authority)
+              ├── GeneratedSummary
+              ├── ProcessingStatus: COMPLETED / FAILED / PENDING
+              ├── ModelName, ModelVersion
+              └── ProcessedAt
                                   │
                                   ▼
               [Notify Frontend: AI analysis ready — citizen can review]
@@ -355,10 +355,12 @@ Body: {
          │
          ▼
 [PostGIS Query — find open reports within 100m of same category]
-SELECT * FROM Reports
-WHERE ST_DWithin(location::geography, @newLocation::geography, 100)
-AND confirmed_category = @confirmedCategory
-AND status NOT IN ('Resolved', 'Rejected')
+SELECT r.* FROM "Reports" r
+JOIN "ReportStatuses" s ON s."Id" = r."StatusId"
+WHERE ST_DWithin(r."Location", @newLocation, 100)
+AND r."ConfirmedCategoryId" = @confirmedCategoryId
+AND s."Name" NOT IN ('Draft', 'Resolved', 'Rejected')
+AND r."Id" <> @newReportId
          │
          ▼
 [Send to Python AI — POST /api/similarity]
@@ -370,9 +372,9 @@ AND status NOT IN ('Resolved', 'Rejected')
          ├── Score > 0.85
          │        ▼
          │   AUTO-LINK as Duplicate
-         │   ├── Create DuplicateLinks record
-         │   │   { source_id, target_id, score, method: "auto" }
-         │   └── Notify citizen: "Your report was linked to an existing report"
+         │   ├── Save DuplicateChecks record
+         │   │   { NewReportId, CandidateReportId, SimilarityScore, DecisionStatus: AutoLinked }
+         │   └── Notify registered citizen: "Your report was linked to an existing report"
          │
          ├── Score 0.75 – 0.85
          │        ▼
@@ -380,8 +382,8 @@ AND status NOT IN ('Resolved', 'Rejected')
          │   └── Frontend shows: "We found a similar report nearby.
          │        Is this the same issue? [Yes] [No]"
          │        │
-         │   [Yes] → DuplicateLinks { method: "citizen_confirmed" }
-         │   [No]  → Report remains independent
+         │   [Yes] → DuplicateChecks { DecisionStatus: CitizenConfirmed }
+         │   [No]  → DecisionStatus: CitizenRejected, report remains independent
          │
          └── Score < 0.75
                   ▼
@@ -389,7 +391,7 @@ AND status NOT IN ('Resolved', 'Rejected')
          │
          ▼
 [NO automatic delete — only linking]
-[StatusHistory record created for duplicate actions]
+[DuplicateChecks record kept for every candidate checked]
 ```
 
 ---
@@ -415,12 +417,12 @@ Resolved       → Reopened      (Supervisor — reason REQUIRED)
 Reopened       → Under Review  (System — automatic)
          │
          ▼
-[Create StatusHistory record]
-├── old_status
-├── new_status
-├── actor_id  (NULL = system)
-├── timestamp
-└── note / reason (mandatory for Rejected and Reopened)
+[Create ReportStatusHistory record]
+├── OldStatusId
+├── NewStatusId
+├── ChangedById (NULL = system)
+├── CreatedAt
+└── Reason (mandatory for Rejected and Reopened)
 ```
 
 ---
@@ -434,10 +436,9 @@ Reopened       → Under Review  (System — automatic)
 [.NET backend catches exception / low confidence]
          │
          ▼
-[AIAnalysis record saved with ProcessingStatus = FAILED]
-├── attempt_count++
-├── last_error stored
-└── failed_at timestamp
+[AIAnalyses.ProcessingStatus = FAILED]
+└── Each try saved in AIAnalysisAttempts
+    (AttemptNumber, Status, ErrorMessage, StartedAt, CompletedAt)
          │
          ▼
 [Report remains in Draft — citizen cannot review yet]
@@ -486,7 +487,7 @@ Reopened       → Under Review  (System — automatic)
 ├── Runs image classification (CV team — runs on EVERY report)
 ├── Computes text similarity (cosine similarity via embeddings)
 ├── Suggests category + confidence score
-├── Suggests priority + responsible authority
+├── Suggests priority (authority comes from the category)
 ├── Generates structured report summary
 └── Returns structured JSON to .NET
 
@@ -567,12 +568,11 @@ Input: {
          ▼
 [Generate structured output]
 ├── suggested_priority: "high" / "medium" / "low"
-├── suggested_authority: "Roads & Infrastructure Dept."
 └── generated_summary: "Road damage detected near described area..."
          │
          ▼
 [Return structured JSON to .NET]
-[.NET saves it in AIAnalysis record]
+[.NET adds SuggestedAuthorityId from the category, saves in AIAnalyses]
 [Frontend shows it to citizen for review]
 ```
 
@@ -631,7 +631,7 @@ Full end-to-end flow across all three layers:
 [.NET: Save confirmed report to DB]
          │
          ▼
-[.NET: PostGIS query — find open reports within 100m, same confirmed_category]
+[.NET: PostGIS query — find open reports within 100m, same ConfirmedCategoryId]
          │
          ▼
 [.NET: Send to Python /api/similarity]
@@ -647,14 +647,14 @@ Full end-to-end flow across all three layers:
          ├── score > 0.85
          │        ▼
          │   Auto-link (no human needed)
-         │   DuplicateLinks { method: "auto" }
-         │   Citizen notified via in-app notification
+         │   DuplicateChecks { DecisionStatus: AutoLinked }
+         │   Registered citizen notified in-app
          │
          ├── score 0.75–0.85
          │        ▼
          │   Frontend asks citizen:
          │   "Similar report found nearby — same issue?"
-         │   [Yes] → DuplicateLinks { method: "citizen_confirmed" }
+         │   [Yes] → DuplicateChecks { DecisionStatus: CitizenConfirmed }
          │   [No]  → Independent report
          │
          └── score < 0.75
@@ -713,7 +713,9 @@ Full end-to-end flow across all three layers:
 ```
 
 **Transition Rules:**
-- Every transition creates a `StatusHistory` record (actor, timestamp, reason).
+- Every transition creates a `ReportStatusHistory` record (ChangedById, CreatedAt, Reason).
+- A report has one task. Reassigning or reopening adds a `TaskAssignments` row; only one is active.
+- Task status changes are logged in `TaskStatusHistory`.
 - `Draft → Submitted → Under Review` are all automatic (system-triggered).
 - `Rejected` and `Reopened` require a written reason — enforced in backend.
 - Assignment cancels automatically when status returns to Under Review.
@@ -731,7 +733,7 @@ Full end-to-end flow across all three layers:
 | ORM | **EF Core + Npgsql** | Transfers existing EF Core knowledge |
 | Spatial extension | **PostGIS + NetTopologySuite** | Enables distance-based duplicate search |
 | Coordinate system | **SRID 4326** (WGS84) | Standard for GPS/map data |
-| Location storage | **PostGIS Point + lat/lng + text description** | Text for humans, coords for queries |
+| Location storage | **PostGIS `geography(Point,4326)` + text description** | Text for humans, coords for queries |
 
 ### Maps & Location
 | Decision | Choice | Reason |
@@ -780,6 +782,7 @@ Full end-to-end flow across all three layers:
 | View analytics dashboard | Personal only | Own workload | ✅ | ✅ system-wide |
 | Manage users/roles | ❌ | ❌ | ❌ | ✅ |
 | Manage categories | ❌ | ❌ | ❌ | ✅ |
+| Manage authorities | ❌ | ❌ | ❌ | ✅ |
 
 > **🔴 Removed:** Municipal Operator — no longer exists in the system.
 
@@ -816,4 +819,4 @@ Full end-to-end flow across all three layers:
 
 ---
 
-*Document compiled from: CityPulse UX Research Document (Nov 2026), Business Rules v2.0, Architecture discussions, and team technical decisions — December 2026*
+*Document compiled from: CityPulse UX Research Document (Nov 2026), Business Rules v2.1, ERD, Architecture discussions, and team technical decisions — December 2026*
